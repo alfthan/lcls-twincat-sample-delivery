@@ -31,9 +31,15 @@ VAR
     '}
     fbViciEPS : FB_VICI_EPS_LOGIC;
 
+    // Manual EPS override. TRUE lets the valve move to a port whose EPS is not satisfied, and
+    // suppresses the bAllPortsLocked / bExternalLock outputs of FB_VICI_EPS_LOGIC. That block clears
+    // this flag by itself once it has been TRUE for its tEPS_OVRD_RESET_TIME (default T#1m), so the
+    // readback returns FALSE without an operator writing it.
     {attribute 'pytmc' := 'pv: OVRD_MODE'}
     bEPS_Override : BOOL := FALSE;
 
+    // Remaining override time as a TIME string ("0s" once the override has been cleared); mirrors
+    // FB_VICI_EPS_LOGIC.tEPS_TimerCountDown.
     {attribute 'pytmc' := 'pv: OVRD_COUNTDOWN'}
     tEPS_TimerCountDown : STRING := TIME_TO_STRING(T#0s);
 

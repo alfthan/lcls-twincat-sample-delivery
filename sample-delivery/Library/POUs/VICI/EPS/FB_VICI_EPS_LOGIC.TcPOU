@@ -2,27 +2,68 @@
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_VICI_EPS_LOGIC" Id="{79a477eb-cca3-419f-8b1e-8d6d23651e0e}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_VICI_EPS_LOGIC
+(*
+    Per-port EPS gate for a multi-port selector valve (VICI), with a time-qualified manual override.
+
+    Purpose
+    -------
+    Decide which port a port-selection valve may move to, from the EPS status of every port
+    (aPortEPS[i].stEPS.bEPS_OK), and report when the port in use has become locked.
+
+    Objectives
+    ----------
+    - A request is accepted only if the requested port's EPS is satisfied; otherwise iNewPortPos
+      keeps the previous port and the move is denied.
+    - bOverride (the EPICS PV OVRD_MODE in FB_ViciValveEPS) accepts the request anyway and
+      suppresses bExternalLockSignal and bAllPortsLocked; M_RESET_EPS_TIMER clears it once it has
+      been TRUE for tEPS_OVRD_RESET_TIME (default T#1m).
+    - Per-port status stays truthful: ePortStatus is recomputed from each port's own bEPS_OK every
+      scan, and only the requested port is marked ACTIVE for as long as the move stands.
+
+    Usage
+    -----
+    Call once per scan from the valve block with the port array, the requested port, the last
+    accepted port and the override flag. bOverride is VAR_IN_OUT so the timer can clear the
+    caller's flag -- and therefore the OVRD_MODE readback -- itself.
+
+    This block is the only EPS gate on the path: FB_ViciValve hands the accepted port straight to
+    FB_ViciDriver, which re-checks nothing, so an override does move the valve.
+
+    History
+    -------
+    2026-07-17 J. Zamudio: extracted as the EPS logic of the generic FB_ViciValveEPS; the override
+                           timer is evaluated before the port decision.
+    2026-11-30 (task #568): header/declaration comments only, behaviour unchanged.
+*)
 VAR_INPUT
-    iReqPort : INT;
-    iPrevPort : INT;
-    iNumPorts : INT;
+    iReqPort : INT;     // Requested port, 1-based, from the request PV.
+    iPrevPort : INT;    // Port the valve is currently commanded to (last accepted port).
+    iNumPorts : INT;    // Ports on this valve: 4 or 12, fixed by the wrapper FB.
 END_VAR
 VAR_IN_OUT
-    aPortEPS : ARRAY [*] OF E_VICI_PORT_EPS; // EPS for each port.
+    // EPS for each port. In/out because ePortStatus is written back into the caller's array.
+    aPortEPS : ARRAY [*] OF E_VICI_PORT_EPS;
+    // Manual EPS override, the EPICS PV OVRD_MODE in FB_ViciValveEPS. TRUE lets a move onto a
+    // port whose EPS is not satisfied through and suppresses the two lock outputs below;
+    // M_RESET_EPS_TIMER clears it once it has been TRUE for tEPS_OVRD_RESET_TIME.
     bOverride : BOOL;
 END_VAR
 VAR_OUTPUT
+    // TRUE while every port's EPS is not satisfied; forced FALSE by bOverride.
     bAllPortsLocked : BOOL;
-    bExternalLockSignal : BOOL; // Signals if previously active port becomes locked.
+    // Signals if previously active port becomes locked. Suppressed while bOverride.
+    bExternalLockSignal : BOOL;
+    // Port the valve may be or is commanded to: iReqPort when accepted, else iPrevPort.
     iNewPortPos : INT;
+    // Remaining override time as a TIME string; "0s" once the override has been cleared.
     tEPS_TimerCountDown : STRING;
 END_VAR
 VAR
-    fbTimer : TON;
-    tEPS_OVRD_RESET_TIME : TIME := T#1m;
-    fbEPS : FB_EPS;
-    iIndex : INT := 1;
-    iEPS_NOT_OK_COUNT : INT;
+    fbTimer : TON;                       // Runs while bOverride is TRUE; Q clears the override.
+    tEPS_OVRD_RESET_TIME : TIME := T#1m; // Longest a single override can hold; M_SET_OVERRIDE_RESET_TIME changes it.
+    fbEPS : FB_EPS;                      // EPS helper instance. FB_EPS has no body; its methods are called by the caller.
+    iIndex : INT := 1;                   // Loop index over the ports.
+    iEPS_NOT_OK_COUNT : INT;             // Ports whose EPS is not satisfied, recounted every scan.
 
 END_VAR
 ]]></Declaration>
@@ -68,6 +109,18 @@ iEPS_NOT_OK_COUNT := 0;
     </Implementation>
     <Method Name="M_RESET_EPS_TIMER" Id="{753f5f4a-0a99-4c0c-9d78-aa519bd706dc}">
       <Declaration><![CDATA[METHOD M_RESET_EPS_TIMER : BOOL
+(*
+    Run the override timer and clear the override when it expires.
+
+    Called first thing every scan, so an expired override is already FALSE when the port decision
+    is made. tEPS_OVRD_RESET_TIME is the full window, measured from the scan bOverride became TRUE;
+    writing TRUE again while it is still TRUE does not restart it.
+
+    bOverride is VAR_IN_OUT, so bOverride := FALSE here writes through to the caller's flag -- and
+    therefore to the OVRD_MODE readback.
+
+    Return value is unused.
+*)
 VAR_INPUT
 END_VAR
 ]]></Declaration>
@@ -86,8 +139,17 @@ END_IF]]></ST>
     </Method>
     <Method Name="M_SET_OVERRIDE_RESET_TIME" Id="{0876c948-a096-48aa-a92d-6ef9e6793d6f}">
       <Declaration><![CDATA[METHOD M_SET_OVERRIDE_RESET_TIME : BOOL
+(*
+    Set the override window (tEPS_OVRD_RESET_TIME).
+
+    Not persistent: the value lives in a plain VAR, so the declared T#1m is back after the next PLC
+    start. There is no pytmc pragma on it, so it is not an EPICS PV; nothing in the block's callers
+    sets it.
+
+    Return value is unused.
+*)
 VAR_INPUT
-    tNewTime : TIME;
+    tNewTime : TIME; // New override window.
 END_VAR
 ]]></Declaration>
       <Implementation>
