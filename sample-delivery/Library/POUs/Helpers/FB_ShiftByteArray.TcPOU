@@ -2,35 +2,88 @@
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <POU Name="FB_ShiftByteArray" Id="{4ec9fba6-d602-4cf1-98d7-79ad87f6fbee}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_ShiftByteArray
+(*
+    Purpose: shift a run of bytes inside a caller-supplied byte buffer. Used to
+             make room for (iShift > 0) or remove (iShift < 0) a byte-stuffing
+             escape byte in a serial frame.
+    Usage:   set the inputs and call once. q_xError is TRUE when the request was
+             rejected or the memory move failed.
+    Objectives: validate the caller-supplied pointer, sizes, indices and shift
+             before any address arithmetic or MEMMOVE, so a caller mistake can
+             never turn into an out-of-bounds read or write.
+    History: 2026-11-30 validate the caller-supplied pointer and all bounds
+             before any pointer arithmetic or MEMMOVE
+*)
 VAR_INPUT
-    ptArray	:	POINTER TO BYTE;
-    iSize	:	INT;
-    iCurrIndex	:	INT;
-    iMessageLen	:	INT;
-    iShift		:	INT;
+    ptArray	:	POINTER TO BYTE;	// Caller-supplied buffer, must be non-null
+    iSize	:	INT;	// Usable size of the buffer in bytes (1..32767)
+    iCurrIndex	:	INT;	// 1-based index of the byte the shift starts after (0..iMessageLen)
+    iMessageLen	:	INT;	// 1-based index of the last valid byte (0..iSize-2)
+    iShift		:	INT;	// Shift amount: >0 moves bytes right, <0 moves them left
 
 END_VAR
 VAR_OUTPUT
-    q_xError	:	BOOL;
+    q_xError	:	BOOL;	// TRUE when the request was rejected or MEMMOVE failed
 END_VAR
 VAR
-    howbig	: UINT;
+    pbaArray	:	POINTER TO BYTE;	// Validated local copy of ptArray
+    iSrcOffset	:	INT;	// Offset of the first source byte
+    iDestOffset	:	INT;	// Offset of the first destination byte
+    iDestLast	:	INT;	// Offset of the last destination byte
+    udiCount	:	UDINT;	// Number of bytes to move
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[howbig := sizeof(ptArray^);
-// Clear error bit
+      <ST><![CDATA[// Clear error bit
 q_xError := FALSE;
-IF iMessageLen = iCurrIndex THEN
-    //Dont do a damn thing
-    ;
-// Check the remaining length and shift amount summed is not greater than the total array width.
-ELSIF iSize < (iMessageLen - iCurrIndex) + iShift THEN
+
+// Validate the caller-supplied pointer before any pointer arithmetic
+IF ptArray = 0 THEN
     q_xError := TRUE;
-ELSE// MEMMOVE from 1+ the current index to the remaining length by the shift amount
-    IF MEMMOVE(srcAddr:=(ptArray + iCurrIndex + 1), destAddr:=(ptArray + iCurrIndex + 1 + iShift), n:=INT_TO_UDINT(iMessageLen + 1 - iCurrIndex)) =0 THEN
-        q_xError := TRUE;
-    END_IF
+    RETURN;
+END_IF
+
+// Validate the caller-supplied sizes and indices before they reach any arithmetic
+IF (iSize <= 0) OR (iMessageLen < 0) OR (iCurrIndex < 0) OR (iCurrIndex > iMessageLen) THEN
+    q_xError := TRUE;
+    RETURN;
+END_IF
+
+// A shift larger than the whole buffer cannot be honoured, and would also
+// overflow the span arithmetic below
+IF (iShift <= -iSize) OR (iShift >= iSize) THEN
+    q_xError := TRUE;
+    RETURN;
+END_IF
+
+// The moved run covers the bytes at iCurrIndex+1 .. iMessageLen+1, so the message
+// plus one trailing byte has to fit inside the declared buffer size
+IF iMessageLen > (iSize - 2) THEN
+    q_xError := TRUE;
+    RETURN;
+END_IF
+
+//Dont do a damn thing
+IF iMessageLen = iCurrIndex THEN
+    RETURN;
+END_IF
+
+// Byte count of the move and the source/destination span it touches
+udiCount := INT_TO_UDINT(iMessageLen - iCurrIndex + 1);
+iSrcOffset := iCurrIndex + 1;
+iDestOffset := iCurrIndex + 1 + iShift;
+iDestLast := iMessageLen + 1 + iShift;
+
+// Reject a shift that would read or write outside the caller's buffer
+IF (iDestOffset < 0) OR (iDestLast > (iSize - 1)) THEN
+    q_xError := TRUE;
+    RETURN;
+END_IF
+
+// MEMMOVE from 1+ the current index to the remaining length by the shift amount
+pbaArray := ptArray;
+IF MEMMOVE(srcAddr:=(pbaArray + iSrcOffset), destAddr:=(pbaArray + iDestOffset), n:=udiCount) =0 THEN
+    q_xError := TRUE;
 END_IF]]></ST>
     </Implementation>
   </POU>

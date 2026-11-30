@@ -2,14 +2,24 @@
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.0.24">
   <POU Name="fSHDLCChecksum" Id="{a9b3b4d5-8205-40aa-be47-6f11775318a7}">
     <Declaration><![CDATA[FUNCTION fSHDLCChecksum : BYTE
+(*
+    Purpose: calculate the SHDLC checksum of a Sensirion (SHDLC) frame.
+    Usage:   call once per frame with the address, command and length bytes
+             and a pointer to the first data byte of the frame.
+    Objectives: never dereference the caller-supplied pointer, and never read
+             past the declared frame length.
+    History: 2026-11-30 validate the caller-supplied pointer and length before
+             any pointer arithmetic
+*)
 VAR_INPUT
-    i_bAdr	:	BYTE;
-    i_bCmd	:	BYTE;
-    i_bLen	:	BYTE;
-    i_pbaTxData	:	POINTER TO BYTE;
+    i_bAdr	:	BYTE;	// Frame address byte
+    i_bCmd	:	BYTE;	// Frame command byte
+    i_bLen	:	BYTE;	// Number of data bytes in the frame (0..255)
+    i_pbaTxData	:	POINTER TO BYTE;	// Pointer to the first data byte; must be non-null when i_bLen > 0
 END_VAR
 VAR
-    iIndex	:	INT;
+    iIndex	:	INT;	// Byte loop index over the frame data, 0 .. i_bLen-1
+    pbaData	:	POINTER TO BYTE;	// Local copy of i_pbaTxData, advanced byte by byte
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -20,11 +30,15 @@ Take the LSN ie. nibble of the result and invert it
 
 fSHDLCChecksum := i_bAdr + i_bCmd + i_bLen;
 
-IF i_bLen > 0 THEN
-FOR iIndex:=0 TO BYTE_TO_INT(i_bLen)DO
-    fSHDLCChecksum := fSHDLCChecksum + i_pbaTxData^;
-    i_pbaTxData := i_pbaTxData + 1;
-END_FOR
+(* Validate the caller-supplied pointer before any pointer arithmetic: with a
+null pointer there is nothing safe to read, so only the header bytes count *).
+IF (i_pbaTxData <> 0) AND (i_bLen > 0) THEN
+    (* Exactly i_bLen data bytes: 0 .. i_bLen-1, never one byte past the frame *)
+    pbaData := i_pbaTxData;
+    FOR iIndex := 0 TO BYTE_TO_INT(i_bLen) - 1 DO
+        fSHDLCChecksum := fSHDLCChecksum + pbaData^;
+        pbaData := pbaData + 1;
+    END_FOR
 END_IF
 
 // Inverting LSN
