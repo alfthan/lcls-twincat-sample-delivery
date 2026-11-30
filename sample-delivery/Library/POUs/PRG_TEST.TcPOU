@@ -1,8 +1,9 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="PRG_TEST" Id="{6ebffb51-15e7-4dae-9c46-bfc01a1da214}" SpecialFunc="None">
     <Declaration><![CDATA[PROGRAM PRG_TEST
 VAR
+    fbEcatDiag_TEST : FB_EcatDiag_Test;
     fbRCC_TEST : FB_RCC_TEST;
     fbViciEPS_TEST : FB_VICI_EPS_TEST;
 END_VAR

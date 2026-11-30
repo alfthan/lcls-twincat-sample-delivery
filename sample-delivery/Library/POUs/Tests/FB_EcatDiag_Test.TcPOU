@@ -1,0 +1,155 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_EcatDiag_Test" Id="{fac11992-72d9-435f-a16d-98dc3c82a9a7}" SpecialFunc="None">
+    <Declaration><![CDATA[(*
+FB_EcatDiag_Test - unit tests for FB_EcatDiag
+
+Purpose
+    Exercise the fail safe health evaluation of FB_EcatDiag without an
+    EtherCAT master. The asynchronous fieldbus read itself needs hardware, so
+    the tests drive M_AllSlavesHealthy directly and check the safe defaults of
+    a freshly constructed block.
+
+Usage
+    Instantiated by PRG_TEST, which calls TcUnit.RUN().
+
+Objectives
+    * A fresh block must not report a healthy bus.
+    * All slaves in OP with a good link is the only healthy outcome.
+    * Every reported slave is checked, including the last one.
+    * A bad link state and a zero slave count are unhealthy.
+
+History
+    2026-11-30	Scirix agent	Created (audit finding #1434).
+*)
+FUNCTION_BLOCK FB_EcatDiag_Test EXTENDS FB_TestSuite
+VAR
+    fbEcatDiag		:	FB_EcatDiag;				// Block under test
+    astStates		:	ARRAY[1..256] OF ST_EcSlaveState;	// Synthetic slave state buffer handed to the evaluation
+    xAllHealthy		:	BOOL;					// Result of the evaluation under test
+    nIndex		:	INT;					// Index into astStates
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[TestDefaultsAreFailSafe();
+TestAllSlavesInOpExpectHealthy();
+TestLastSlaveNotInOpExpectUnhealthy();
+TestBadLinkExpectUnhealthy();
+TestZeroSlaveCountExpectUnhealthy();]]></ST>
+    </Implementation>
+    <Method Name="TestDefaultsAreFailSafe" Id="{87a003a1-9091-44b6-93f3-2e1a2083118f}">
+      <Declaration><![CDATA[METHOD TestDefaultsAreFailSafe : REFERENCE TO FB_Test
+VAR
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestDefaultsAreFailSafe');
+
+//A block that has never completed a read must not claim a healthy bus
+AssertEquals_BOOL(Expected:= FALSE,
+	Actual:= fbEcatDiag.q_xAllStatesGood,
+	Message:= 'q_xAllStatesGood must default to FALSE');
+
+AssertEquals_BOOL(Expected:= FALSE,
+	Actual:= fbEcatDiag.q_xDataValid,
+	Message:= 'q_xDataValid must default to FALSE');
+
+AssertEquals_BOOL(Expected:= FALSE,
+	Actual:= fbEcatDiag.q_xFault,
+	Message:= 'q_xFault must default to FALSE before any read has failed');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestAllSlavesInOpExpectHealthy" Id="{17e6457d-9759-4f79-b2ed-b36009a73f2c}">
+      <Declaration><![CDATA[METHOD TestAllSlavesInOpExpectHealthy : REFERENCE TO FB_Test
+VAR
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestAllSlavesInOpExpectHealthy');
+
+FOR nIndex := 1 TO 4 DO
+	astStates[nIndex].deviceState := EC_DEVICE_STATE_OP;
+	astStates[nIndex].linkState := EC_LINK_STATE_OK;
+END_FOR
+
+xAllHealthy := fbEcatDiag.M_AllSlavesHealthy(nSlaveCount:= 4, astSlaveStates:= astStates);
+
+AssertEquals_BOOL(Expected:= TRUE,
+	Actual:= xAllHealthy,
+	Message:= 'All slaves in OP with a good link must be reported as healthy');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestLastSlaveNotInOpExpectUnhealthy" Id="{63ea8586-c45f-4e6f-a540-190025987dc2}">
+      <Declaration><![CDATA[METHOD TestLastSlaveNotInOpExpectUnhealthy : REFERENCE TO FB_Test
+VAR
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestLastSlaveNotInOpExpectUnhealthy');
+
+FOR nIndex := 1 TO 4 DO
+	astStates[nIndex].deviceState := EC_DEVICE_STATE_OP;
+	astStates[nIndex].linkState := EC_LINK_STATE_OK;
+END_FOR
+
+//The last reported slave is not in OP - it must still be checked
+astStates[4].deviceState := NOT EC_DEVICE_STATE_OP;
+
+xAllHealthy := fbEcatDiag.M_AllSlavesHealthy(nSlaveCount:= 4, astSlaveStates:= astStates);
+
+AssertEquals_BOOL(Expected:= FALSE,
+	Actual:= xAllHealthy,
+	Message:= 'The last reported slave must be checked as well');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestBadLinkExpectUnhealthy" Id="{71720c7f-61aa-42d0-9295-6eef214ccced}">
+      <Declaration><![CDATA[METHOD TestBadLinkExpectUnhealthy : REFERENCE TO FB_Test
+VAR
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestBadLinkExpectUnhealthy');
+
+FOR nIndex := 1 TO 4 DO
+	astStates[nIndex].deviceState := EC_DEVICE_STATE_OP;
+	astStates[nIndex].linkState := EC_LINK_STATE_OK;
+END_FOR
+
+//One slave is in OP but its link state is not good
+astStates[2].linkState := NOT EC_LINK_STATE_OK;
+
+xAllHealthy := fbEcatDiag.M_AllSlavesHealthy(nSlaveCount:= 4, astSlaveStates:= astStates);
+
+AssertEquals_BOOL(Expected:= FALSE,
+	Actual:= xAllHealthy,
+	Message:= 'A slave with a bad link state must not be reported as healthy');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestZeroSlaveCountExpectUnhealthy" Id="{1e590117-8a87-4ea2-8c23-c3b1a87888ce}">
+      <Declaration><![CDATA[METHOD TestZeroSlaveCountExpectUnhealthy : REFERENCE TO FB_Test
+VAR
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestZeroSlaveCountExpectUnhealthy');
+
+//Loss of communication reports zero slaves; that is never a healthy bus
+xAllHealthy := fbEcatDiag.M_AllSlavesHealthy(nSlaveCount:= 0, astSlaveStates:= astStates);
+
+AssertEquals_BOOL(Expected:= FALSE,
+	Actual:= xAllHealthy,
+	Message:= 'A zero slave count must never be reported as healthy');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>
