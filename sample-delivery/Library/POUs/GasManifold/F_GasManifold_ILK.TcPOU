@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="F_GasManifold_ILK" Id="{62bab175-4785-4e94-ab63-bc2388bd1c6d}" SpecialFunc="None">
+    <Declaration><![CDATA[(*
+    F_GasManifold_ILK - interlock permit for the seven-valve gas manifold.
+
+    PURPOSE
+        Single-purpose site interlock function of FB_GasManifold. Returns TRUE
+        only while the manifold may be actuated, and FALSE otherwise. It is the
+        one place the manifold permit is evaluated, so FB_GasManifold no longer
+        forces ST_ManifoldValve.xILK TRUE inside its loop.
+
+    USAGE
+        Wired once per scan by the caller into FB_GasManifold.i_xILK:
+
+            fbGasMan(i_xILK := F_GasManifold_ILK(i_stBaseIO := fbGasMan.stBaseIO));
+
+        A site that has additional interlock conditions ANDs them into the value
+        it hands to i_xILK, e.g.
+
+            fbGasMan(i_xILK := F_GasManifold_ILK(i_stBaseIO := fbGasMan.stBaseIO)
+                               AND xMySiteInterlocksOK);
+
+    OBJECTIVES
+        - Externalise the interlock: the reusable manifold block only holds the
+          permit input, and the site decides what satisfies it.
+        - Fail safe: the permit is withdrawn first and set TRUE only by
+          satisfied conditions. The manifold valves are normally open and
+          FB_ManiValve closes them (qxDO := NOT (xILK AND xSW)) as soon as the
+          permit is withdrawn, so losing the permit is the closed safe state.
+
+    CONDITIONS
+        i_stBaseIO.i_SyncUnitWC   the manifold's EtherCAT sync unit is alive
+                                  (working counter OK). Commanding valve coils
+                                  through a dead cluster would write stale
+                                  outputs, so a lost cluster withdraws the
+                                  permit for every manifold valve.
+        The manifold valves carry no field interlock of their own - they have no
+        position, pressure or gas-cabinet interlock signal in this design - so
+        the cluster health is the manifold's whole device-level condition and a
+        site adds its own conditions at the call site as shown above.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Created for audit finding #1420 (task #611): FB_GasManifold
+            hard-forced stValve[idx].xILK := TRUE on every scan, bypassing the
+            interlock by construction (convention conv_0121ae615346).
+*)
+FUNCTION F_GasManifold_ILK : BOOL
+VAR_INPUT
+    i_stBaseIO : ST_M3DeviceBaseIO; // Manifold EtherCAT cluster diagnostics
+END_VAR
+VAR
+    xClusterAlive : BOOL;           // Manifold sync unit reports a healthy working counter
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[(* A dead EtherCAT cluster must not be commanded; its outputs are stale. *)
+xClusterAlive := i_stBaseIO.i_SyncUnitWC;
+
+(* Fail safe: the permit is only TRUE while every condition holds. *)
+F_GasManifold_ILK := xClusterAlive;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

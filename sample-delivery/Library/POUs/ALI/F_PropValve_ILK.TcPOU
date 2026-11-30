@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="F_PropValve_ILK" Id="{43960772-a6bd-428b-a964-540b690c79f7}" SpecialFunc="None">
+    <Declaration><![CDATA[(*
+    F_PropValve_ILK - interlock permit for the ALI butterfly (prop) valve.
+
+    PURPOSE
+        Single-purpose site interlock function of the ALI MKS 253 butterfly
+        valve. Returns TRUE only while every condition that has to hold before
+        the valve may be enabled and driven is satisfied, and FALSE otherwise.
+        It is the one place the valve permit is evaluated, so neither FB_ALI nor
+        FB_PropValve forces a permit TRUE any more.
+
+    USAGE
+        Called once per scan by the injector block, which hands the result to
+        both permit inputs of FB_PropValve:
+
+            iq_Injector.stPropVlv.xInterlock := F_PropValve_ILK(
+                                                    i_stPropValve := iq_Injector.stPropVlv,
+                                                    i_xSiteILK_OK := i_xSiteILK_OK);
+            fbPropValve(stPropValve := iq_Injector.stPropVlv,
+                        i_xExtIlk     := iq_Injector.stPropVlv.xInterlock);
+
+        The site interlock chain of the injector is handed in through
+        FB_ALI.i_xSiteILK_OK; a deployment that has no other interlock derives
+        it from its own field signals and must not substitute a constant.
+
+    OBJECTIVES
+        - Externalise the interlock: the reusable valve block FB_PropValve only
+          holds the permit inputs (ST_PropValveMKS253.xInterlock and
+          i_xExtIlk); what satisfies them is decided here, per site.
+        - Fail safe: the permit is withdrawn first and set TRUE only by
+          satisfied conditions, so an unconnected site input or a contradictory
+          limit-switch pair leaves the valve disabled. FB_PropValve then drops
+          xEnable and does not power the axis.
+
+    CONDITIONS
+        i_xSiteILK_OK       the injector's site interlock chain permits valve
+                            motion (fail-safe normally closed: TRUE = satisfied)
+        xLimitsCoherent     the open and the closed limit switch are not made at
+                            the same time; both together is a contradictory
+                            readback, so the valve position is not trustworthy
+                            and the valve must not be driven.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Created for audit finding #1425 (task #611): FB_ALI hardcoded
+            stPropVlv.xInterlock and i_xExtIlk TRUE, so a real interlock fault
+            could not stop the butterfly valve (convention conv_0121ae615346).
+*)
+FUNCTION F_PropValve_ILK : BOOL
+VAR_INPUT
+    i_stPropValve  : ST_PropValveMKS253; // Valve state: limit-switch readbacks
+    i_xSiteILK_OK  : BOOL := FALSE;      // Site interlock chain, TRUE = satisfied
+END_VAR
+VAR
+    xLimitsCoherent : BOOL;              // Open and closed limit not made at once
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[(* A limit pair made at the same time cannot be trusted; treat it as no permit. *)
+xLimitsCoherent := NOT (i_stPropValve.xHLS AND i_stPropValve.xLLS);
+
+(* Fail safe: the permit is only TRUE while every condition holds. *)
+F_PropValve_ILK := i_xSiteILK_OK AND xLimitsCoherent;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>
