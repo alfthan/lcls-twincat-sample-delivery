@@ -1,9 +1,52 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <POU Name="FB_SelectorM3" Id="{a6869ee8-a1a6-4578-87e8-3c9673bf57ea}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_SelectorM3
-VAR CONSTANT
+    <Declaration><![CDATA[(*
+    FB_SelectorM3 - M3 sample delivery selector station
 
+    Purpose : Owns one M3 selector station: two Vici selector valves with their
+              synchronisation logic, two Sensirion flow meters and four sample
+              shakers. The block polls both serial device groups, publishes them
+              through the pytmc tagged members of ST_SelectorM3, ST_M3DeviceBaseIO,
+              ST_SensirionFM and ST_Shaker, and drives the shaker outputs.
+    Usage   : Declare one instance per M3 selector, wire the IO structures and the
+              serial ports, then call it cyclically. Requests arrive only through
+              the EPICS members of stSelector / astSelFM / stShakerNN.
+
+    Serial sequencing
+    -----------------
+    The Vici valves and the Sensirion meters each sit on their own RS-422 port, so
+    only one transaction per port may be in flight. Each device group runs the same
+    non-blocking sequence of named states (E_SelectorM3SeqState), stepped once per
+    scan by the CASE statement in the ViciDrivers and Sensirion actions:
+
+        IDLE              -> START_TRANSACTION   on entry: restart the poll round
+        START_TRANSACTION -> WAIT_REPLY          unconditionally, after one scan
+        WAIT_REPLY        -> RELEASE             on q_xDone, q_xError or q_xTimeout
+        RELEASE           -> START_TRANSACTION   next device in the round
+                          -> IDLE                after the last device in the round
+
+    START_TRANSACTION and WAIT_REPLY hold the driver's i_xExecute high; RELEASE
+    drops it for exactly one scan so the driver sees a falling edge, clears q_xDone
+    and re-arms for the next device. The step counter (iViciSeqStep / iFmSeqStep)
+    only selects the device polled in the current round - when to advance is
+    decided by the state, never by an implicit index increment. Every wait is
+    bounded by the driver's i_tTimeOut, so a lost reply cannot wedge the port.
+
+    Objectives: one explicit action per state, named states, documented transitions.
+    History:
+        2026-11-30  Audit finding #1443 (agent): replaced the viciIndex / fmIndex
+                    increment-and-wrap logic with the E_SelectorM3SeqState machine.
+*)
+FUNCTION_BLOCK FB_SelectorM3
+VAR CONSTANT
+    (* Number of Vici selector valves polled per round: valve 1, then valve 2. *)
+    VICI_VALVE_COUNT : INT := 2;
+    (* Number of Sensirion meters polled per round. Two meters are declared and
+       wired (1 = sample / low flow, 2 = sheath / high flow) but only the low-flow
+       meter is polled, which is what the original implementation did; index 2 is
+       never scanned. Raise this to 2 once the second meter is installed. *)
+    FM_POLL_COUNT : INT := 1;
 END_VAR
 VAR_INPUT
 END_VAR
@@ -66,8 +109,13 @@ VAR
 
     iIdOld	:	INT;
 
-    viciIndex: INT := 1;
-    fmIndex: INT := 1;
+    // Vici valve polling sequence, see the ViciDrivers action
+    eViciSeqState	:	E_SelectorM3SeqState := E_SelectorM3SeqState.IDLE; // named state of the sequence
+    iViciSeqStep	:	INT := 1;                                           // valve polled this round, 1..VICI_VALVE_COUNT
+
+    // Sensirion flow meter polling sequence, see the Sensirion action
+    eFmSeqState	:	E_SelectorM3SeqState := E_SelectorM3SeqState.IDLE;   // named state of the sequence
+    iFmSeqStep	:	INT := 1;                                             // meter polled this round, 1..FM_POLL_COUNT
 
     //stComIn_EP6002P1		AT %I*	:	EL6inData22B (*KL6inData22B*);
     //stComOut_EP6002P1		AT %Q*	:	EL6outData22B (*KL6outData22B*);
@@ -101,43 +149,81 @@ stShaker04.q_xPwrDO := stShaker04.i_xEpics;]]></ST>
         <ST><![CDATA[(* Sensirion Flowmeter driver encapsulation*)
 
 (* M3 selector has two flow meters. Sample and sheath. Sample is "low flow."*)
+(* Both meters share one serial port, so only one transaction may be in flight.
+   The meter polled in this round is selected by iFmSeqStep; the CASE statement
+   below - not the index - decides when the round advances. *)
 
-astSelFM[fmIndex].stCtrl.xReset := astSelFM[fmIndex].xFMReset;
-astSelFM[fmIndex].stCtrl.xCalMode := astSelFM[fmIndex].xFMModeReq;
-astSelFM[fmIndex].stCtrl.bAdr := INT_TO_BYTE(fmIndex-1);
+(* Feed the EPICS requests of the polled meter into its control struct *)
+astSelFM[iFmSeqStep].stCtrl.xReset := astSelFM[iFmSeqStep].xFMReset;
+astSelFM[iFmSeqStep].stCtrl.xCalMode := astSelFM[iFmSeqStep].xFMModeReq;
+astSelFM[iFmSeqStep].stCtrl.bAdr := INT_TO_BYTE(iFmSeqStep-1);
 
-afbSensirionDriver[fmIndex](
-    i_xExecute:= TRUE,
+(* Run the polled driver every scan. Execute is held high for the whole
+   transaction and is low for exactly one scan in RELEASE, which re-arms it. *)
+afbSensirionDriver[iFmSeqStep](
+    i_xExecute:= (eFmSeqState = E_SelectorM3SeqState.START_TRANSACTION) OR
+                 (eFmSeqState = E_SelectorM3SeqState.WAIT_REPLY),
     i_tTimeOut:= t#1s,
     iq_stSerialRXBuffer:= stSensSerial.RxBuffer,
     iq_stSerialTXBuffer:= stSensSerial.TxBuffer,
-    q_stStatus=>astSelFM[fmIndex].stStat,
-    i_stControl:=astSelFM[fmIndex].stCtrl);
+    q_stStatus=astSelFM[iFmSeqStep].stStat,
+    i_stControl:=astSelFM[iFmSeqStep].stCtrl);
 
-IF afbSensirionDriver[fmIndex].q_xDone OR
-    afbSensirionDriver[fmIndex].q_xError OR
-    afbSensirionDriver[fmIndex].q_xTimeout THEN
+CASE eFmSeqState OF
+    E_SelectorM3SeqState.IDLE:
+        (* Enter : the previous poll round has finished, nothing is in flight.
+           Action: restart the round at the first meter.
+           Transition: unconditionally to START_TRANSACTION, so the first driver
+                       call with execute high happens on the next scan *)
+        iFmSeqStep := 1;
+        eFmSeqState := E_SelectorM3SeqState.START_TRANSACTION;
 
-    astSelFM[fmIndex].rFlow := astSelFM[fmIndex].stStat.rFlow;
-    astSelFM[fmIndex].xFMOoR := astSelFM[fmIndex].stStat.xOoR;
-    astSelFM[fmIndex].xFlowValid := astSelFM[fmIndex].stStat.xFlowValid;
-    astSelFM[fmIndex].eFMState := astSelFM[fmIndex].stStat.iState;
-    astSelFM[fmIndex].xFMModeRb := astSelFM[fmIndex].stStat.xFMMode;
+    E_SelectorM3SeqState.START_TRANSACTION:
+        (* Enter : execute was raised for iFmSeqStep by the call above.
+           Action: none, the driver owns the port from this scan on.
+           Transition: unconditionally to WAIT_REPLY *)
+        eFmSeqState := E_SelectorM3SeqState.WAIT_REPLY;
 
-    //M3 flows
-    IF fmIndex = 1 THEN
-        stSelector.rLowFlow := astSelFM[fmIndex].stStat.rFlow;
-    ELSIF fmIndex = 2 THEN
-        stSelector.rHighFlow := astSelFM[fmIndex].stStat.rFlow;
-    END_IF
+    E_SelectorM3SeqState.WAIT_REPLY:
+        (* Enter : a transaction is in flight.
+           Action: publish the result of the polled meter once terminal.
+           Transition: on done, error or timeout (each bounded by i_tTimeOut) to
+                       RELEASE, so a silent meter can never wedge the port *)
+        IF afbSensirionDriver[iFmSeqStep].q_xDone OR
+            afbSensirionDriver[iFmSeqStep].q_xError OR
+            afbSensirionDriver[iFmSeqStep].q_xTimeout THEN
 
-    (* reset function for next time *)
-    afbSensirionDriver[fmIndex].Reset();
+            astSelFM[iFmSeqStep].rFlow := astSelFM[iFmSeqStep].stStat.rFlow;
+            astSelFM[iFmSeqStep].xFMOoR := astSelFM[iFmSeqStep].stStat.xOoR;
+            astSelFM[iFmSeqStep].xFlowValid := astSelFM[iFmSeqStep].stStat.xFlowValid;
+            astSelFM[iFmSeqStep].eFMState := astSelFM[iFmSeqStep].stStat.iState;
+            astSelFM[iFmSeqStep].xFMModeRb := astSelFM[iFmSeqStep].stStat.xFMMode;
 
-    fmIndex := fmIndex + 1;
-    IF fmIndex > 1 THEN fmIndex := 1;	END_IF
-END_IF
+            //M3 flows
+            IF iFmSeqStep = 1 THEN
+                stSelector.rLowFlow := astSelFM[iFmSeqStep].stStat.rFlow;
+            ELSIF iFmSeqStep = 2 THEN
+                stSelector.rHighFlow := astSelFM[iFmSeqStep].stStat.rFlow;
+            END_IF
 
+            (* reset function for next time *)
+            eFmSeqState := E_SelectorM3SeqState.RELEASE;
+        END_IF
+
+    E_SelectorM3SeqState.RELEASE:
+        (* Enter : the transaction is terminal and its result is published.
+           Action: execute is low for this scan, so the driver drops q_xDone and
+                   is armed for the next start.
+           Transition: to START_TRANSACTION for the next meter, or to IDLE after
+                       the last meter of the round (FM_POLL_COUNT) *)
+        IF iFmSeqStep < FM_POLL_COUNT THEN
+            iFmSeqStep := iFmSeqStep + 1;
+            eFmSeqState := E_SelectorM3SeqState.START_TRANSACTION;
+        ELSE
+            eFmSeqState := E_SelectorM3SeqState.IDLE;
+        END_IF
+
+END_CASE
 ]]></ST>
       </Implementation>
     </Action>
@@ -150,28 +236,65 @@ fbViciSerial(stSerialComm := stViciSerial);]]></ST>
     </Action>
     <Action Name="ViciDrivers" Id="{05c523af-4ae3-411a-b3b8-eed2754bd956}">
       <Implementation>
-        <ST><![CDATA[stSelector.astViciVlvCtrl[viciIndex].iAddress := viciIndex;
+        <ST><![CDATA[(* Vici selector valve polling sequence *)
 
-afbViciDriver[viciIndex](
-    i_xExecute:= TRUE,
+(* Both valves share one serial port, so only one transaction may be in flight.
+   The valve polled in this round is selected by iViciSeqStep; the CASE statement
+   below - not the index - decides when the round advances. *)
+stSelector.astViciVlvCtrl[iViciSeqStep].iAddress := iViciSeqStep;
+
+(* Run the polled driver every scan. Execute is held high for the whole
+   transaction and is low for exactly one scan in RELEASE, which re-arms it. *)
+afbViciDriver[iViciSeqStep](
+    i_xExecute:= (eViciSeqState = E_SelectorM3SeqState.START_TRANSACTION) OR
+                 (eViciSeqState = E_SelectorM3SeqState.WAIT_REPLY),
     i_tTimeOut:= t#10s,
-    i_stControl:= stSelector.astViciVlvCtrl[viciIndex],
+    i_stControl:= stSelector.astViciVlvCtrl[iViciSeqStep],
     iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
     iq_stSerialTXBuffer:= stViciSerial.TxBuffer,
-    q_stStatus=>stSelector.astViciVlvStatus[viciIndex]);
+    q_stStatus=stSelector.astViciVlvStatus[iViciSeqStep]);
 
-IF 	afbViciDriver[viciIndex].q_xDone OR
-    afbViciDriver[viciIndex].q_xError OR
-    afbViciDriver[viciIndex].q_xTimeout THEN
-    (* reset function for next time *)
-    afbViciDriver[viciIndex](i_xExecute:=FALSE,
-        iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
-        iq_stSerialTXBuffer:= stViciSerial.TxBuffer);
+CASE eViciSeqState OF
+    E_SelectorM3SeqState.IDLE:
+        (* Enter : the previous poll round has finished, nothing is in flight.
+           Action: restart the round at the first valve.
+           Transition: unconditionally to START_TRANSACTION, so the first driver
+                       call with execute high happens on the next scan *)
+        iViciSeqStep := 1;
+        eViciSeqState := E_SelectorM3SeqState.START_TRANSACTION;
 
-    viciIndex := viciIndex + 1;
-    IF viciIndex > 2 THEN viciIndex := 1; END_IF
+    E_SelectorM3SeqState.START_TRANSACTION:
+        (* Enter : execute was raised for iViciSeqStep by the call above.
+           Action: none, the driver owns the port from this scan on.
+           Transition: unconditionally to WAIT_REPLY *)
+        eViciSeqState := E_SelectorM3SeqState.WAIT_REPLY;
 
-END_IF]]></ST>
+    E_SelectorM3SeqState.WAIT_REPLY:
+        (* Enter : a transaction is in flight.
+           Action: none, the driver publishes into astViciVlvStatus.
+           Transition: on done, error or timeout (each bounded by i_tTimeOut) to
+                       RELEASE, so a silent valve can never wedge the port *)
+        IF afbViciDriver[iViciSeqStep].q_xDone OR
+            afbViciDriver[iViciSeqStep].q_xError OR
+            afbViciDriver[iViciSeqStep].q_xTimeout THEN
+            eViciSeqState := E_SelectorM3SeqState.RELEASE;
+        END_IF
+
+    E_SelectorM3SeqState.RELEASE:
+        (* Enter : the transaction is terminal.
+           Action: execute is low for this scan, so the driver drops q_xDone and
+                   is armed for the next start.
+           Transition: to START_TRANSACTION for the next valve, or to IDLE after
+                       the last valve of the round (VICI_VALVE_COUNT) *)
+        IF iViciSeqStep < VICI_VALVE_COUNT THEN
+            iViciSeqStep := iViciSeqStep + 1;
+            eViciSeqState := E_SelectorM3SeqState.START_TRANSACTION;
+        ELSE
+            eViciSeqState := E_SelectorM3SeqState.IDLE;
+        END_IF
+
+END_CASE
+]]></ST>
       </Implementation>
     </Action>
   </POU>

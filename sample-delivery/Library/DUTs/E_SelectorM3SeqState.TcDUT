@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <DUT Name="E_SelectorM3SeqState" Id="{7c5c1f24-6a2e-4d0b-9a41-2ce3d0f5b6a1}">
+    <Declaration><![CDATA[(*
+    E_SelectorM3SeqState - Named states of a serial polling sequence
+
+    Purpose : Give FB_SelectorM3's serial sequences (the two Vici selector
+              valves and the Sensirion flow meters) explicit, named states
+              instead of an index that is incremented and wrapped by IF
+              branches.
+    Usage   : One state variable per serial port, driven by a CASE statement in
+              FB_SelectorM3. Exactly one action is performed per state.
+
+    Transitions (identical for every sequence, see FB_SelectorM3 header):
+
+        IDLE              -> START_TRANSACTION : on entry, restart the poll round
+        START_TRANSACTION -> WAIT_REPLY        : unconditionally, after one scan
+        WAIT_REPLY        -> RELEASE           : on done, error or timeout
+        RELEASE           -> START_TRANSACTION : next device in the round
+        RELEASE           -> IDLE              : after the last device
+
+    History:
+        2026-11-30  Created for audit finding #1443 (agent): replaces the
+                    implicit viciIndex / fmIndex increment-and-wrap logic.
+*)
+{attribute 'qualified_only'}
+{attribute 'strict'}
+TYPE E_SelectorM3SeqState :
+(
+    IDLE := 0,              // No transaction in flight; next scan restarts the round
+    START_TRANSACTION := 1, // One scan: raise the driver execute for the polled device
+    WAIT_REPLY := 2,        // Execute held high; wait for done / error / timeout
+    RELEASE := 3            // One scan with execute low so the driver re-arms
+);
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>
