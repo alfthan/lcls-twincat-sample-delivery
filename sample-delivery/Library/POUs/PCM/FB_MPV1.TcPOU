@@ -22,8 +22,11 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[PropAir1(iq_stRegProp:=stPropAir1, iDEVICE_MAX_PRESSURE := 100);
-PropAir1(iq_stRegProp:=stPropAir1, iDEVICE_MAX_PRESSURE := 100);]]></ST>
+      <ST><![CDATA[(* iDEVICE_MAX_PRESSURE is the full scale of the 0-10 V pressure channel,
+   declared once in GVL_PCM.K_PCM_MAX_PRESSURE - see that GVL for the
+   scale (100 psi = 10 V = 32767 counts) and its history. *)
+PropAir1(iq_stRegProp:=stPropAir1, iDEVICE_MAX_PRESSURE := GVL_PCM.K_PCM_MAX_PRESSURE);
+PropAir1(iq_stRegProp:=stPropAir1, iDEVICE_MAX_PRESSURE := GVL_PCM.K_PCM_MAX_PRESSURE);]]></ST>
     </Implementation>
   </POU>
 </TcPlcObject>

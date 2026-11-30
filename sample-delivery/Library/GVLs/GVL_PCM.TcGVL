@@ -1,0 +1,52 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_PCM" Id="{5c3a6fef-65d4-41c7-b943-55e746cdb4b4}">
+    <Declaration><![CDATA[(*
+    GVL_PCM - named constants for the pressure control module (PCM) hardware.
+
+    PURPOSE
+        Declares the hardware full-scale pressure of the 0-10 V proportional-air
+        pressure channel once. FB_MPV1 used to pass that limit to FB_PCM_AIO as
+        the bare literal 100, while FB_PCM_AIO repeated the same 100 as the
+        default of its iDEVICE_MAX_PRESSURE input, so the scaling span of the
+        channel was written down twice with no name and no unit in the logic.
+        Both now reference K_PCM_MAX_PRESSURE, so a calibration or full-scale
+        change is one edit here and the two scaling directions cannot drift
+        apart.
+
+    SCALE
+        The channel is a 0-10 V analogue pressure signal: i_iPressRB and
+        q_iPressCt are raw counts (0..32767, FB_PCM_AIO.iTermBits) and
+        K_PCM_MAX_PRESSURE is the pressure that the 10 V end of span stands for,
+        in the device pressure unit FB_PCM_AIO declares for iDEVICE_MAX_PRESSURE
+        (psi). FB_PCM_AIO scales both directions with it:
+
+            iq_stRegProp.iPressure  := iDEVICE_MAX_PRESSURE
+                                       * (i_iPressRB / iTermBits)
+            iq_stRegProp.q_iPressCt := (iSetpoint / iDEVICE_MAX_PRESSURE)
+                                       * iTermBits
+
+        Readback and command therefore share one full-scale value and must be
+        changed together, which is why it is declared here rather than at a
+        call site.
+
+    SCOPE
+        This is the library default for the channel. A deployment whose pressure
+        hardware has a different full scale passes its own value to
+        FB_PCM_AIO.iDEVICE_MAX_PRESSURE instead of editing this declaration.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Created. The 100 psi full scale that FB_MPV1 passed to
+            iDEVICE_MAX_PRESSURE as a literal, and that FB_PCM_AIO repeated as
+            the input default, is now declared once here. Value unchanged (100),
+            so no behaviour change (audit finding #1423, ConventionViolation:
+            never hard-code magic numbers, declare named constants in a GVL).
+*)
+VAR_GLOBAL CONSTANT
+    (* Full scale of the 0-10 V pressure channel: 100 psi = 10 V = 32767 raw
+       counts. Both FB_PCM_AIO conversions are scaled with this one value. *)
+    K_PCM_MAX_PRESSURE : INT := 100;
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

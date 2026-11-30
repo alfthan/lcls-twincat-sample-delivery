@@ -4,7 +4,10 @@
     <Declaration><![CDATA[FUNCTION_BLOCK FB_PCM_AIO
 (* FUNCTION BLOCK FOR PRESSURE CONTROL MODULES WIT ANALOG IO CONTROL WITH 0-10v SIGNAL *)
 VAR_INPUT
-    iDEVICE_MAX_PRESSURE : INT := 100; // (psi)
+    (* Full-scale pressure of the 0-10 V channel, in psi. Defaulted to the
+       one declaration in GVL_PCM; a deployment whose pressure hardware has
+       a different full scale passes its own value at the call site. *)
+    iDEVICE_MAX_PRESSURE : INT := GVL_PCM.K_PCM_MAX_PRESSURE; // (psi)
 END_VAR
 VAR_OUTPUT
 END_VAR
