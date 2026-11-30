@@ -1,85 +1,144 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_RCC_PUMP" Id="{ecb6e357-c313-4cb0-8d54-9c6287211993}" SpecialFunc="None">
-    <Declaration><![CDATA[(*This is a funcitonal prototype for in AIR RCC PUMP / L.V. RCC / WIP NAME*)
-FUNCTION_BLOCK FB_RCC_PUMP
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_RCC_PUMP
+(* RCC pump (AIR RCC / L.V. RCC) pressurise / vacuum / vent cycle.
+   Prototype, no hardware mapping of its own: the valves are passed in.
+   Usage:
+       fbPump(stRCC_VRC_01 := stVRC01,
+              stRCC_VRC_02 := stVRC02,
+              stRCC_VRC_03 := stVRC03,
+              T1 := T#20S, T2 := T#10S, T3 := T#5S,
+              i_xExecute := xStart,
+              i_xStop := xStop,
+              i_xAcknowledge := xAcknowledge,
+              q_xDone => xDone,
+              q_xError => xError);
+       One cycle runs on the rising edge of i_xExecute.  Holding the input true
+       does not retrigger a cycle, the next cycle needs a new rising edge.  A
+       rising edge of i_xStop aborts the running cycle and closes all valves.
+       q_xDone and q_xError are latched and are only cleared by a rising edge of
+       i_xAcknowledge.
+   Objectives:
+       - explicit non-blocking state machine, one action per state,
+       - every state bounded by its own timer,
+       - all valve outputs closed whenever the cycle is not running,
+       - completion and abort status held until the caller acknowledges them.
+   History:
+       2026-11-30 Reworked the command interface: edge triggered execute/stop,
+                  added the DONE state (VENT previously never left it) and
+                  latched Done/Error cleared by acknowledge
+                  (audit finding, convention conv_4131eec9c934). *)
+VAR_INPUT
+    T1             : TIME := T#20S;   // pressurise step duration
+    T2             : TIME := T#10S;   // vacuum step duration
+    T3             : TIME := T#5S;    // vent step duration
+    i_xExecute     : BOOL := FALSE;   // rising edge starts one cycle
+    i_xStop        : BOOL := FALSE;   // rising edge aborts the running cycle
+    i_xAcknowledge : BOOL := FALSE;   // rising edge clears the latched status
+END_VAR
 VAR_IN_OUT
-    stRCC_VRC_01 : ST_VRC;
-    stRCC_VRC_02 : ST_VRC;
-    stRCC_VRC_03 : ST_VRC;
-
-    T1 : TIME;
-    T2 : TIME;
-    T3 : TIME;
-
-    bStart 	: BOOL := FALSE;
-    bStop	: BOOL := FALSE;
-
+    stRCC_VRC_01 : ST_VRC;            // RCC VRC-01 valve interface
+    stRCC_VRC_02 : ST_VRC;            // RCC VRC-02 valve interface
+    stRCC_VRC_03 : ST_VRC;            // RCC VRC-03 valve interface
 END_VAR
 VAR_OUTPUT
+    q_iState       : INT;             // current state (E_RCC_PUMP_SM_STATES)
+    q_xBusy        : BOOL;            // a cycle is running
+    q_xDone        : BOOL;            // latched: the cycle completed
+    q_xError       : BOOL;            // latched: the cycle failed or was aborted
+    q_sResult      : STRING(255);     // result or error message of the last cycle
 END_VAR
 VAR
-    iState 	: INT := E_RCC_PUMP_SM_STATES.IDLE;
-    tTimer1 : TON;
-    tTime : TIME := T#0s;
+    iState         : INT := E_RCC_PUMP_SM_STATES.IDLE; // state machine step
+    tTimer1        : TON;             // state timer, restarted on every transition
+    rtExecute      : R_TRIG;          // rising edge of the start command
+    rtStop         : R_TRIG;          // rising edge of the stop command
+    rtAcknowledge  : R_TRIG;          // rising edge of the acknowledge input
+    xRunning       : BOOL;            // a cycle is in progress
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[tTimer1(IN:=TRUE, PT:= tTime);
+      <ST><![CDATA[(* RCC pump cycle: one cycle per rising edge of the execute input *)
 
-IF bStop THEN
-    bStop := FALSE;
-    stRCC_VRC_01.pv_xOPN_SW := FALSE;
-    stRCC_VRC_02.pv_xOPN_SW := FALSE;
-    stRCC_VRC_03.pv_xOPN_SW := FALSE;
+(* the latched completion status is only cleared by an explicit acknowledge *)
+rtAcknowledge(CLK := i_xAcknowledge);
+IF rtAcknowledge.Q THEN
+    q_xDone := FALSE;
+    q_xError := FALSE;
+    q_sResult := '';
+END_IF
+
+rtExecute(CLK := i_xExecute);
+rtStop(CLK := i_xStop);
+
+(* start exactly one cycle on the rising edge; a latched error has to be
+   acknowledged before another cycle is accepted *)
+IF rtExecute.Q AND NOT q_xError AND NOT xRunning THEN
+    q_xDone := FALSE;
+    q_xError := FALSE;
+    q_sResult := '';
+    xRunning := TRUE;
+    iState := E_RCC_PUMP_SM_STATES.PRESSURE;
+    tTimer1(IN := FALSE); // RESTART TIMER
+END_IF
+
+(* a rising edge of the stop input aborts the running cycle *)
+IF rtStop.Q AND xRunning THEN
+    xRunning := FALSE;
     iState := E_RCC_PUMP_SM_STATES.IDLE;
+    q_xError := TRUE;
+    q_sResult := 'Cycle aborted: stop requested before the cycle completed';
 END_IF
 
 CASE iState OF
-    E_RCC_PUMP_SM_STATES.IDLE: // IDlE
+    E_RCC_PUMP_SM_STATES.IDLE: // IDlE, all valves closed, waiting for a command
+        stRCC_VRC_01.pv_xOPN_SW := FALSE;
+        stRCC_VRC_02.pv_xOPN_SW := FALSE;
+        stRCC_VRC_03.pv_xOPN_SW := FALSE;
 
-    IF bStart THEN
-        iState := E_RCC_PUMP_SM_STATES.PRESSURE;
-        bStart := FALSE;
-        tTime := T1;
-        tTimer1(IN:=FALSE); // RESTART TIMER
-    END_IF
+    E_RCC_PUMP_SM_STATES.PRESSURE: // PRESSURE through VRC_03 for T1
+        stRCC_VRC_01.pv_xOPN_SW := FALSE;
+        stRCC_VRC_02.pv_xOPN_SW := FALSE;
+        stRCC_VRC_03.pv_xOPN_SW := TRUE;
+        tTimer1(IN := TRUE, PT := T1);
+        IF tTimer1.Q THEN
+            iState := E_RCC_PUMP_SM_STATES.VACUUM;
+            tTimer1(IN := FALSE); // RESTART TIMER
+        END_IF
 
-    E_RCC_PUMP_SM_STATES.PRESSURE: // PRESSURE
+    E_RCC_PUMP_SM_STATES.VACUUM: // VACUUM through VRC_02 for T2
+        stRCC_VRC_01.pv_xOPN_SW := FALSE;
+        stRCC_VRC_02.pv_xOPN_SW := TRUE;
+        stRCC_VRC_03.pv_xOPN_SW := FALSE;
+        tTimer1(IN := TRUE, PT := T2);
+        IF tTimer1.Q THEN
+            iState := E_RCC_PUMP_SM_STATES.VENT;
+            tTimer1(IN := FALSE); // RESTART TIMER
+        END_IF
 
-    stRCC_VRC_01.pv_xOPN_SW := FALSE;
-    stRCC_VRC_02.pv_xOPN_SW := FALSE;
-    stRCC_VRC_03.pv_xOPN_SW := TRUE;
+    E_RCC_PUMP_SM_STATES.VENT: // VENT through VRC_01 for T3
+        stRCC_VRC_01.pv_xOPN_SW := TRUE;
+        stRCC_VRC_02.pv_xOPN_SW := FALSE;
+        stRCC_VRC_03.pv_xOPN_SW := FALSE;
+        tTimer1(IN := TRUE, PT := T3);
+        IF tTimer1.Q THEN
+            iState := E_RCC_PUMP_SM_STATES.DONE;
+            tTimer1(IN := FALSE); // RESTART TIMER
+        END_IF
 
-    IF tTimer1.Q THEN
-        iState := E_RCC_PUMP_SM_STATES.VACUUM;
-        tTime := T2;
-        tTimer1(IN:=FALSE); // RESTART TIMER
-    END_IF
+    E_RCC_PUMP_SM_STATES.DONE: // VENT finished: safe outputs, latch completion
+        stRCC_VRC_01.pv_xOPN_SW := FALSE;
+        stRCC_VRC_02.pv_xOPN_SW := FALSE;
+        stRCC_VRC_03.pv_xOPN_SW := FALSE;
+        xRunning := FALSE;
+        q_xDone := TRUE;
+        q_sResult := 'Cycle complete';
+        iState := E_RCC_PUMP_SM_STATES.IDLE;
+END_CASE
 
-    E_RCC_PUMP_SM_STATES.VACUUM: // VACUUM
-
-    stRCC_VRC_01.pv_xOPN_SW := FALSE;
-    stRCC_VRC_02.pv_xOPN_SW := TRUE;
-    stRCC_VRC_03.pv_xOPN_SW := FALSE;
-
-    IF tTimer1.Q THEN
-        iState := E_RCC_PUMP_SM_STATES.VENT;
-        tTime := T3;
-        tTimer1(IN:=FALSE); // RESTART TIMER
-    END_IF
-
-    E_RCC_PUMP_SM_STATES.VENT: // VENT;
-
-    stRCC_VRC_01.pv_xOPN_SW := TRUE;
-    stRCC_VRC_02.pv_xOPN_SW := FALSE;
-    stRCC_VRC_03.pv_xOPN_SW := FALSE;
-
-    IF tTimer1.Q THEN
-        iState := E_RCC_PUMP_SM_STATES.VENT;
-    END_IF
-
-END_CASE]]></ST>
+q_iState := iState;
+q_xBusy := xRunning;]]></ST>
     </Implementation>
   </POU>
 </TcPlcObject>

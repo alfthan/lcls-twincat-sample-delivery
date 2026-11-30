@@ -69,6 +69,19 @@ VAR
     viciIndex: INT := 1;
     fmIndex: INT := 1;
 
+    // Edge-triggered command handling for the device drivers.  Each command is
+    // a discrete action started on a rising edge of an execute input; the
+    // result is latched in stSelector.astViciCmd / astSelFMCmd until the caller
+    // acknowledges it, so a held request can never repeat a command.
+    axViciDriverExec  : ARRAY[1..2] OF BOOL;    // execute input handed to each Vici driver
+    axViciExecPend    : ARRAY[1..2] OF BOOL;    // Vici command requested, waiting for its turn
+    aiViciIssuedPos   : ARRAY[1..2] OF INT;     // port of the last issued Vici command
+    artViciExec       : ARRAY[1..2] OF R_TRIG;  // rising edge of the Vici execute request
+    artViciAck        : ARRAY[1..2] OF R_TRIG;  // rising edge of the Vici acknowledge
+    axSelFMDriverExec : ARRAY[1..2] OF BOOL;    // execute input handed to each Sensirion driver
+    artSelFMAck       : ARRAY[1..2] OF R_TRIG;  // rising edge of the flowmeter acknowledge
+    iIndex            : INT;                    // loop index
+
     //stComIn_EP6002P1		AT %I*	:	EL6inData22B (*KL6inData22B*);
     //stComOut_EP6002P1		AT %Q*	:	EL6outData22B (*KL6outData22B*);
 
@@ -102,21 +115,60 @@ stShaker04.q_xPwrDO := stShaker04.i_xEpics;]]></ST>
 
 (* M3 selector has two flow meters. Sample and sheath. Sample is "low flow."*)
 
+(* Flowmeter polling.
+   Each poll is one discrete command started on the rising edge of the driver
+   execute input; the result stays latched in stSelector.astSelFMCmd[] until
+   the caller acknowledges it.  Polling continues while an error is latched so
+   the flow readback keeps being refreshed. *)
+
 astSelFM[fmIndex].stCtrl.xReset := astSelFM[fmIndex].xFMReset;
 astSelFM[fmIndex].stCtrl.xCalMode := astSelFM[fmIndex].xFMModeReq;
 astSelFM[fmIndex].stCtrl.bAdr := INT_TO_BYTE(fmIndex-1);
 
+FOR iIndex := 1 TO 2 DO
+    (* acknowledge clears the latched status of that flowmeter *)
+    artSelFMAck[iIndex](CLK := stSelector.astSelFMCmd[iIndex].xAcknowledge);
+    IF artSelFMAck[iIndex].Q THEN
+        stSelector.astSelFMCmd[iIndex].xAcknowledge := FALSE; // consume the request
+        stSelector.astSelFMCmd[iIndex].xDone := FALSE;
+        stSelector.astSelFMCmd[iIndex].xError := FALSE;
+        stSelector.astSelFMCmd[iIndex].xTimeout := FALSE;
+        stSelector.astSelFMCmd[iIndex].sResult := '';
+    END_IF
+END_FOR
+
+(* start the next poll on a rising edge of the driver execute input *)
+IF NOT axSelFMDriverExec[fmIndex] THEN
+    stSelector.astSelFMCmd[fmIndex].xDone := FALSE;
+    stSelector.astSelFMCmd[fmIndex].xTimeout := FALSE;
+    stSelector.astSelFMCmd[fmIndex].sResult := '';
+    stSelector.astSelFMCmd[fmIndex].xBusy := TRUE;
+    axSelFMDriverExec[fmIndex] := TRUE;
+END_IF
+
 afbSensirionDriver[fmIndex](
-    i_xExecute:= TRUE,
+    i_xExecute:= axSelFMDriverExec[fmIndex],
     i_tTimeOut:= t#1s,
     iq_stSerialRXBuffer:= stSensSerial.RxBuffer,
     iq_stSerialTXBuffer:= stSensSerial.TxBuffer,
     q_stStatus=>astSelFM[fmIndex].stStat,
     i_stControl:=astSelFM[fmIndex].stCtrl);
 
-IF afbSensirionDriver[fmIndex].q_xDone OR
+IF axSelFMDriverExec[fmIndex] AND
+   (afbSensirionDriver[fmIndex].q_xDone OR
     afbSensirionDriver[fmIndex].q_xError OR
-    afbSensirionDriver[fmIndex].q_xTimeout THEN
+    afbSensirionDriver[fmIndex].q_xTimeout) THEN
+
+    (* latch the poll result, it is held until it is acknowledged *)
+    stSelector.astSelFMCmd[fmIndex].xDone := afbSensirionDriver[fmIndex].q_xDone;
+    stSelector.astSelFMCmd[fmIndex].xError := afbSensirionDriver[fmIndex].q_xError OR
+                                              afbSensirionDriver[fmIndex].q_xTimeout;
+    stSelector.astSelFMCmd[fmIndex].xTimeout := afbSensirionDriver[fmIndex].q_xTimeout;
+    IF stSelector.astSelFMCmd[fmIndex].xError THEN
+        stSelector.astSelFMCmd[fmIndex].sResult := 'Flowmeter poll failed';
+    ELSE
+        stSelector.astSelFMCmd[fmIndex].sResult := 'Flowmeter poll complete';
+    END_IF
 
     astSelFM[fmIndex].rFlow := astSelFM[fmIndex].stStat.rFlow;
     astSelFM[fmIndex].xFMOoR := astSelFM[fmIndex].stStat.xOoR;
@@ -133,6 +185,8 @@ IF afbSensirionDriver[fmIndex].q_xDone OR
 
     (* reset function for next time *)
     afbSensirionDriver[fmIndex].Reset();
+    axSelFMDriverExec[fmIndex] := FALSE; // falling edge: the next poll needs a new edge
+    stSelector.astSelFMCmd[fmIndex].xBusy := FALSE;
 
     fmIndex := fmIndex + 1;
     IF fmIndex > 1 THEN fmIndex := 1;	END_IF
@@ -150,27 +204,78 @@ fbViciSerial(stSerialComm := stViciSerial);]]></ST>
     </Action>
     <Action Name="ViciDrivers" Id="{05c523af-4ae3-411a-b3b8-eed2754bd956}">
       <Implementation>
-        <ST><![CDATA[stSelector.astViciVlvCtrl[viciIndex].iAddress := viciIndex;
+        <ST><![CDATA[(* Vici valve commands.
+   The two valves share one serial port, so one driver is serviced per scan.
+   Each move is a discrete command: it starts on the rising edge of its execute
+   request and its result stays latched in stSelector.astViciCmd[] until the
+   caller acknowledges it, so a held request cannot repeat a move. *)
+
+FOR iIndex := 1 TO 2 DO
+    (* acknowledge clears the latched status of that valve *)
+    artViciAck[iIndex](CLK := stSelector.astViciCmd[iIndex].xAcknowledge);
+    IF artViciAck[iIndex].Q THEN
+        stSelector.astViciCmd[iIndex].xAcknowledge := FALSE; // consume the request
+        stSelector.astViciCmd[iIndex].xDone := FALSE;
+        stSelector.astViciCmd[iIndex].xError := FALSE;
+        stSelector.astViciCmd[iIndex].xTimeout := FALSE;
+        stSelector.astViciCmd[iIndex].sResult := '';
+        axViciExecPend[iIndex] := FALSE; // drop a request that was waiting
+        (* remember the current request so it is not retried without a new command *)
+        aiViciIssuedPos[iIndex] := stSelector.astViciVlvCtrl[iIndex].iReqPos;
+    END_IF
+
+    (* a command is requested by the rising edge of the execute input or by a
+       new requested position *)
+    artViciExec[iIndex](CLK := stSelector.astViciCmd[iIndex].xExecute);
+    IF artViciExec[iIndex].Q THEN
+        axViciExecPend[iIndex] := TRUE;
+    END_IF
+    IF aiViciIssuedPos[iIndex] <> stSelector.astViciVlvCtrl[iIndex].iReqPos THEN
+        axViciExecPend[iIndex] := TRUE;
+    END_IF
+END_FOR
+
+stSelector.astViciVlvCtrl[viciIndex].iAddress := viciIndex;
+
+(* start the move of the valve that owns the serial port this scan; a latched
+   error has to be acknowledged before another move is issued *)
+IF axViciExecPend[viciIndex] AND NOT axViciDriverExec[viciIndex]
+   AND NOT stSelector.astViciCmd[viciIndex].xError THEN
+    axViciExecPend[viciIndex] := FALSE;
+    aiViciIssuedPos[viciIndex] := stSelector.astViciVlvCtrl[viciIndex].iReqPos;
+    stSelector.astViciCmd[viciIndex].xDone := FALSE;
+    stSelector.astViciCmd[viciIndex].xTimeout := FALSE;
+    stSelector.astViciCmd[viciIndex].sResult := '';
+    axViciDriverExec[viciIndex] := TRUE; // rising edge: the driver starts the move
+END_IF
 
 afbViciDriver[viciIndex](
-    i_xExecute:= TRUE,
+    i_xExecute:= axViciDriverExec[viciIndex],
     i_tTimeOut:= t#10s,
     i_stControl:= stSelector.astViciVlvCtrl[viciIndex],
     iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
     iq_stSerialTXBuffer:= stViciSerial.TxBuffer,
     q_stStatus=>stSelector.astViciVlvStatus[viciIndex]);
 
-IF 	afbViciDriver[viciIndex].q_xDone OR
-    afbViciDriver[viciIndex].q_xError OR
-    afbViciDriver[viciIndex].q_xTimeout THEN
-    (* reset function for next time *)
-    afbViciDriver[viciIndex](i_xExecute:=FALSE,
-        iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
-        iq_stSerialTXBuffer:= stViciSerial.TxBuffer);
+(* latch the result and drop the execute input: the next move needs a new edge *)
+IF 	axViciDriverExec[viciIndex] AND
+    (afbViciDriver[viciIndex].q_xDone OR
+     afbViciDriver[viciIndex].q_xError OR
+     afbViciDriver[viciIndex].q_xTimeout) THEN
+    stSelector.astViciCmd[viciIndex].xDone := afbViciDriver[viciIndex].q_xDone;
+    stSelector.astViciCmd[viciIndex].xError := afbViciDriver[viciIndex].q_xError OR
+                                               afbViciDriver[viciIndex].q_xTimeout;
+    stSelector.astViciCmd[viciIndex].xTimeout := afbViciDriver[viciIndex].q_xTimeout;
+    stSelector.astViciCmd[viciIndex].sResult := afbViciDriver[viciIndex].q_sResult;
+    axViciDriverExec[viciIndex] := FALSE;
+END_IF
 
+stSelector.astViciCmd[viciIndex].xBusy := axViciDriverExec[viciIndex];
+
+(* hand the shared serial port to the next valve when this one is idle *)
+IF NOT axViciDriverExec[viciIndex] THEN
     viciIndex := viciIndex + 1;
     IF viciIndex > 2 THEN viciIndex := 1; END_IF
-
 END_IF]]></ST>
       </Implementation>
     </Action>

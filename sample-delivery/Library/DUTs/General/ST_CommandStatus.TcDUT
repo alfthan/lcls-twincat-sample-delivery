@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <DUT Name="ST_CommandStatus" Id="{cfa862ab-c3e4-45ba-a08f-8a58713eb073}">
+    <Declaration><![CDATA[TYPE ST_CommandStatus :
+STRUCT
+    (* Standard command interface for device function blocks.
+       Usage:
+           A command is started by a rising edge of xExecute and is aborted when
+           xExecute drops before the action completes.  The resulting Done, Error
+           or Timeout state is latched and is only cleared by a rising edge of
+           xAcknowledge, so a completion cannot be lost when the execute input is
+           dropped.
+       Objectives:
+           - one action per execute edge, never a repeated action from a held input,
+           - a completion status that survives until the caller has seen it,
+           - a status block that can be published to EPICS as one PV tree. *)
+
+    {attribute 'pytmc' := '
+        pv: Execute
+        io: io
+     '}
+    xExecute : BOOL; // rising edge starts one command, falling edge aborts it
+
+    {attribute 'pytmc' := '
+        pv: Acknowledge
+        io: io
+     '}
+    xAcknowledge : BOOL; // rising edge clears the latched Done/Error/Timeout status
+
+    {attribute 'pytmc' := '
+        pv: Done
+        io: i
+     '}
+    xDone : BOOL; // latched: the last command completed successfully
+
+    {attribute 'pytmc' := '
+        pv: Error
+        io: i
+     '}
+    xError : BOOL; // latched: the last command failed or was aborted
+
+    {attribute 'pytmc' := '
+        pv: Timeout
+        io: i
+     '}
+    xTimeout : BOOL; // latched: the last command did not complete in time
+
+    {attribute 'pytmc' := '
+        pv: Busy
+        io: i
+     '}
+    xBusy : BOOL; // a command is in progress
+
+    {attribute 'pytmc' := '
+        pv: Result
+        io: i
+     '}
+    sResult : STRING(255); // result or error message of the last command
+
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

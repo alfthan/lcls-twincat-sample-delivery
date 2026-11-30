@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <DUT Name="ST_SelectorM3" Id="{fa3c6e97-4043-47eb-be01-712b94ca71b0}">
     <Declaration><![CDATA[TYPE ST_SelectorM3 :
@@ -32,6 +32,21 @@ STRUCT
 
     //Hardware control
     astViciVlvCtrl	: ARRAY[1..2] OF	ST_ViciControl;
+
+    //Vici valve command interface: one move per rising edge of xExecute, the
+    //result is latched in the same element until it is acknowledged
+    {attribute 'pytmc' := '
+        pv: ValveCmd
+        io: io
+     '}
+    astViciCmd : ARRAY[1..2] OF ST_CommandStatus;
+
+    //Flowmeter command interface: one measurement poll per rising edge of xExecute
+    {attribute 'pytmc' := '
+        pv: FlowmeterCmd
+        io: io
+     '}
+    astSelFMCmd : ARRAY[1..2] OF ST_CommandStatus;
 
     (* Selector EPICS Readbacks *)
     {attribute 'pytmc' := '

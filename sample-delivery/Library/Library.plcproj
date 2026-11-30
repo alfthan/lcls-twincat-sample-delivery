@@ -90,6 +90,9 @@
     <Compile Include="DUTs\General\E_CTRL_MODE_1.TcDUT">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="DUTs\General\ST_CommandStatus.TcDUT">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="DUTs\IO_Structs\ST_ALIIO.TcDUT">
       <SubType>Code</SubType>
     </Compile>
