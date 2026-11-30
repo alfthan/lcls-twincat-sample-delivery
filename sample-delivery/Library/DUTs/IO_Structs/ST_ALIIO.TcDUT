@@ -1,37 +1,105 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4020.12">
   <DUT Name="ST_ALIIO" Id="{4882ef88-4d39-45a1-bcad-049669e85bd0}">
-    <Declaration><![CDATA[TYPE ST_ALIIO EXTENDS ST_M3DeviceBaseIO :
+    <Declaration><![CDATA[(*
+    ST_ALIIO - raw EtherCAT I/O struct of one ALI (aerodynamic lens injector) cluster.
+
+    Purpose:
+        Holds the process data of the ALI terminal cluster, one member per terminal
+        channel, so FB_ALI maps the hardware onto the ALI device struct (ST_ALI) in
+        code instead of hard-wiring every channel:
+            ALI_Gauges (EP3174-0002)  4 analog inputs    - gauge signals, 0..10 V
+            ALI_DIO    (EP2338-0001)  channels 1..4 out  - digital outputs, 24 V DC
+                                      channels 5..8 in   - digital inputs, 24 V DC
+            EP4374-0002               2 analog inputs
+                                      2 analog outputs   - pressure control
+        The axis terminals of the same cluster (the EP7041 stepper output stages and
+        the EP5101 incremental encoder, plus the EP7041 prop-valve drive) are not
+        represented here: their process data is bound through AXIS_REF
+        (ST_ManipAxis.stAxis), which is why their group labels below stay empty.
+        The struct is the base of ST_ALI and holds no logic of its own - the members
+        are written by the fieldbus and read by FB_ALI.
+
+    Usage:
+        VAR
+            fbALI : FB_ALI;
+            stALI : ST_ALI;   (* extends ST_ALIIO, nothing extra to instantiate *)
+        END_VAR
+
+        fbALI(iq_Injector := stALI);
+
+        One instance per ALI cluster, passed to FB_ALI every cycle. The channels
+        consumed today are the first three EP3174 inputs: FB_ALI copies them onto
+        the gauge structs as soft I/O, and the gauge blocks convert the raw count to
+        a pressure in Torr (FB_9XX with iTermBits = 30518 counts for 10 V, FB_GCM
+        with 32767 counts for 10 V). A wrong count range or a swapped channel
+        therefore reads as a mis-scaled vacuum pressure, and a mis-wired analog or
+        digital output drives the vacuum/pressure hardware wrong - which is why
+        every member states its meaning, electrical signal and unit below.
+
+    Objectives:
+        - Name every terminal channel once, so moving or rewiring a channel is a
+          one-line change in this declaration.
+        - Document meaning and unit also for the channels no block consumes yet, so
+          they are not guessed at when they are commissioned.
+
+    History:
+        2016-08-08  A. Wallace     originating ALI I/O layout (EP3174/EP2338/EP4374)
+        2025-05-29  J. Zamudio     struct carried into the current project layout
+                                   (commit 9b2fb2c, "project restructure")
+        2026-11-30  Scirix agent   added this header comment and a meaning/unit
+                                   comment on every member (task #659)
+*)
+TYPE ST_ALIIO EXTENDS ST_M3DeviceBaseIO :
 STRUCT
+    (* Group markers for the ALI axis terminals - three EP7041 stepper output
+       stages and the EP5101 incremental-encoder terminal. Their process data is
+       bound through the AXIS_REF (ST_ManipAxis.stAxis) of axisX/axisY/axisZ in
+       ST_ALI, so no members are declared for them in this struct. *)
     //EP7041
     //EP7041
     //EP7041
     //EP5101
 
-    //EP3174 Vacuum Gauges, misc analog
-    i_EP3174_Ch1	AT	%I*	:	INT;
-    i_EP3174_Ch2	AT	%I*	:	INT;
-    i_EP3174_Ch3	AT	%I*	:	INT;
-    i_EP3174_Ch4	AT	%I*	:	INT;
+    (* ALI_Gauges (EP3174-0002): 4 analog inputs, configurable 0..10 V. The raw
+       count range is set by the gauge block that consumes the channel (iTermBits).
+       Only the first three channels are read today (FB_ALI soft I/O). *)
+    i_EP3174_Ch1	AT	%I*	:	INT;	// nozzle-box gauge analog input (MKS 925 head, FB_9XX): raw 0..30518 counts = 0..10 V, converted to Torr
+    i_EP3174_Ch2	AT	%I*	:	INT;	// skimmer-chamber gauge analog input (MKS 925 head, FB_9XX): raw 0..30518 counts = 0..10 V, converted to Torr
+    i_EP3174_Ch3	AT	%I*	:	INT;	// relaxation-chamber gauge analog input (MKS 722 Baratron head, FB_GCM): raw 0..32767 counts = 0..10 V = 0..10 Torr full scale
+    i_EP3174_Ch4	AT	%I*	:	INT;	// spare analog input, raw 0..32767 counts = 0..10 V; not read by any block today
 
+    (* Group marker: the EP7041-0002 stepper output stage that drives the prop
+       valve of the cluster. It is commanded through the prop-valve axis, not
+       through a member of this struct. *)
     //EP7041 - Prop valve
 
-    //EP2338 Misc DIO
-    q_EP2338_Ch1	AT	%Q*	:	BOOL;
-    q_EP2338_Ch2	AT	%Q*	:	BOOL;
-    q_EP2338_Ch3	AT	%Q*	:	BOOL;
-    q_EP2338_Ch4	AT	%Q*	:	BOOL;
+    (* ALI_DIO (EP2338-0001): 8 digital channels, 24 V DC, 0.5 A each, the first
+       four wired as outputs and channels 5..8 as inputs in this struct. Outputs
+       are initialised FALSE, i.e. de-energised, and no block drives or reads any
+       of the eight today. The sample-stage limit switches of sds-m103 sit on
+       ALI_DIO inputs 1 and 2 (PRG_Stage), i.e. outside this struct. *)
+    q_EP2338_Ch1	AT	%Q*	:	BOOL;	// ALI_DIO channel 1 as output, 24 V DC (0.5 A max), FALSE = de-energised; not driven by any block today
+    q_EP2338_Ch2	AT	%Q*	:	BOOL;	// ALI_DIO channel 2 as output, 24 V DC (0.5 A max), FALSE = de-energised; not driven by any block today
+    q_EP2338_Ch3	AT	%Q*	:	BOOL;	// ALI_DIO channel 3 as output, 24 V DC (0.5 A max), FALSE = de-energised; not driven by any block today
+    q_EP2338_Ch4	AT	%Q*	:	BOOL;	// ALI_DIO channel 4 as output, 24 V DC (0.5 A max), FALSE = de-energised; not driven by any block today
 
-    i_EP2338_Ch5	AT	%I*	:	BOOL;
-    i_EP2338_Ch6	AT	%I*	:	BOOL;
-    i_EP2338_Ch7	AT	%I*	:	BOOL;
-    i_EP2338_Ch8	AT	%I*	:	BOOL;
+    i_EP2338_Ch5	AT	%I*	:	BOOL;	// ALI_DIO channel 5 as input, 24 V DC, TRUE = 24 V present; not read by any block today
+    i_EP2338_Ch6	AT	%I*	:	BOOL;	// ALI_DIO channel 6 as input, 24 V DC, TRUE = 24 V present; not read by any block today
+    i_EP2338_Ch7	AT	%I*	:	BOOL;	// ALI_DIO channel 7 as input, 24 V DC, TRUE = 24 V present; not read by any block today
+    i_EP2338_Ch8	AT	%I*	:	BOOL;	// ALI_DIO channel 8 as input, 24 V DC, TRUE = 24 V present; not read by any block today
 
-    //EP4374 Pressure Control
-    i_EP4374_Ch1	AT	%I*	:	INT;
-    i_EP4374_Ch2	AT	%I*	:	INT;
-    q_EP4374_Ch3	AT	%Q*	:	INT;
-    q_EP4374_Ch4	AT	%Q*	:	INT;
+    (* EP4374-0002: 2 analog inputs + 2 analog outputs, configurable +/-10 V,
+       0..10 V or 0/4..20 mA - reserved for a pressure-control module (PCM) on the
+       ALI cluster, with the channel roles FB_PCM_AIO gives the PCM EP4374
+       terminals: AI = pressure readback, AO = pressure-control output. No EP4374
+       terminal is mounted in the ALI cluster in the committed EtherCAT
+       configuration (the line's EP4374s serve the PCM and gas-manifold clusters),
+       so these four members are unlinked today. *)
+    i_EP4374_Ch1	AT	%I*	:	INT;	// pressure readback 1: raw 0..32767 counts = 0..10 V = 0..full-scale pressure (FB_PCM_AIO.iDEVICE_MAX_PRESSURE); unlinked today
+    i_EP4374_Ch2	AT	%I*	:	INT;	// pressure readback 2: raw 0..32767 counts = 0..10 V = 0..full-scale pressure (FB_PCM_AIO.iDEVICE_MAX_PRESSURE); unlinked today
+    q_EP4374_Ch3	AT	%Q*	:	INT;	// pressure-control output 1: raw 0..32767 counts = 0..10 V = 0..full-scale pressure (FB_PCM_AIO.iDEVICE_MAX_PRESSURE); unlinked today
+    q_EP4374_Ch4	AT	%Q*	:	INT;	// pressure-control output 2: raw 0..32767 counts = 0..10 V = 0..full-scale pressure (FB_PCM_AIO.iDEVICE_MAX_PRESSURE); unlinked today
 
 END_STRUCT
 END_TYPE
