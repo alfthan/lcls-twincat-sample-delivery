@@ -4,8 +4,11 @@
     <Declaration><![CDATA[FUNCTION_BLOCK FB_12PortVici
 VAR_INPUT
     iAddress : INT;
+    i_xAcknowledge : BOOL; //Acknowledge of the valve's latched driver fault
 END_VAR
 VAR_OUTPUT
+    q_xError : BOOL; //Latched driver error
+    q_xTimeout : BOOL; //Latched driver timeout
 END_VAR
 VAR
     fbNporValve : FB_ViciValve;
@@ -24,7 +27,12 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[fbNporValve(iAddress := iAddress, iNumOfPorts := iNumPorts, iReqPos := iReqPos);]]></ST>
+      <ST><![CDATA[fbNporValve(iAddress := iAddress,
+            iNumOfPorts := iNumPorts,
+            iReqPos := iReqPos,
+            i_xAcknowledge := i_xAcknowledge,
+            q_xError => q_xError,
+            q_xTimeout => q_xTimeout);]]></ST>
     </Implementation>
   </POU>
 </TcPlcObject>

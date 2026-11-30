@@ -34,6 +34,9 @@ VAR
     rReqAbsPosOld: REAL := 0;
     rReqAbsPosPrevious: REAL;
     iI: INT;
+
+    //Latched fault, cleared only by the dedicated acknowledge input iq_ManipAxis.xReset
+    xErrorLatched	:	BOOL := FALSE;
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -54,7 +57,8 @@ iq_ManipAxis.stAxis();
 IF rtEnable.Q OR ftEnable.Q THEN
     xInitComplete := FALSE;
     iq_ManipAxis.eState := Init;
-ELSIF xInitComplete THEN
+ELSIF xInitComplete AND NOT xErrorLatched THEN
+    //A latched fault keeps the block in the error state until it is acknowledged
     iq_ManipAxis.eState := MoveEnabled;
 END_IF
 
@@ -100,24 +104,43 @@ CASE iq_ManipAxis.eState OF
 END_CASE
 
 
+(* Latch the fault: a detected init, power or move fault stays set until it is acknowledged *)
+IF iq_ManipAxis.eState = Error THEN
+    xErrorLatched := TRUE;
+END_IF
+
 mcReset.Execute := rtEnable.Q OR i_xHotPlug OR iq_ManipAxis.xReset;
 //Reset the reset controls for the next reset
 IF mcReset.Done THEN
     mcReset.Execute := FALSE;
     iq_ManipAxis.xReset := FALSE;
-    iq_ManipAxis.eState:=Init;
 END_IF
-//Set function block state once axis is happy again
-IF NOT iq_ManipAxis.stAxis.Status.Error THEN
-    q_xError := FALSE;
+
+(* The latched fault is cleared only through the dedicated acknowledge input
+  (iq_ManipAxis.xReset) and only from a known-safe state: the axis reports no error
+  and no move is in progress. *)
+IF iq_ManipAxis.xReset AND NOT iq_ManipAxis.stAxis.Status.Error AND NOT mcSmoothMover.Busy THEN
+    xErrorLatched := FALSE;
+    xInitComplete := FALSE; //re-initialize the axis from the acknowledged state
 END_IF
+
+//Only leave the latched error state once the fault has been acknowledged
+IF xErrorLatched THEN
+    iq_ManipAxis.eState := Error;
+ELSIF iq_ManipAxis.eState = Error THEN
+    iq_ManipAxis.eState := Init;
+END_IF
+
+//q_xError is driven from the latched fault, never from the live axis status
+q_xError := xErrorLatched;
 
 
 (* Run the mc blocks *)
 ActPower();
 mcReset(Axis:=iq_ManipAxis.stAxis);
 mcSmoothMover(Axis:=iq_ManipAxis.stAxis,
-    Velocity:=iq_ManipAxis.lrVelocity);
+    Velocity:=iq_ManipAxis.lrVelocity,
+    Acknowledge:=iq_ManipAxis.xReset);
 mcHalt(Axis:=iq_ManipAxis.stAxis);
 
 iq_ManipAxis.xDmov := mcHalt.Done OR mcSmoothMover.Done;
@@ -484,6 +507,7 @@ iq_ManipAxis.xLLS := NOT iq_ManipAxis.xLoLS;]]></ST>
 IF indexResult > 20 THEN indexResult := 1; END_IF
 
 iq_ManipAxis.eState := Error;
+xErrorLatched	:=	TRUE;
 q_xError	:=	TRUE;
 q_asResult[indexResult] := fbFormatString.sOut;
 indexResult := indexResult +1;]]></ST>

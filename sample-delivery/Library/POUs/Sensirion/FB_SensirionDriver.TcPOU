@@ -7,6 +7,7 @@ VAR_INPUT
     i_xExecute				: BOOL := FALSE;		(* rising edge execute *)
     i_tTimeOut				: TIME := T#10S;  		(* Maximum wait time for reply *)
     i_stControl				: ST_SensirionFMControl;
+    i_xAcknowledge			: BOOL := FALSE;		(* rising edge clears the latched fault outputs *)
 END_VAR
 VAR_OUTPUT
     q_xDone					: BOOL;
@@ -25,6 +26,7 @@ VAR
     //Usual stuff
     rtExecute				: R_TRIG;
     rtReInit				:	R_TRIG;
+    rtAcknowledge			:	R_TRIG;
     iStep					: INT;
     iResultIndex			:	INT := 1;
     aiSteps	:	ARRAY[1..256] OF INT;
@@ -58,12 +60,22 @@ END_VAR
 (* rising edge trigger *)
 rtExecute(CLK:= i_xExecute);
 rtReInit(CLK:= i_stControl.xReset);
-IF rtReInit.Q THEN xInitComplete := FALSE; END_IF
-IF rtExecute.Q  THEN
-    q_xDone	:= FALSE;
+rtAcknowledge(CLK:= i_xAcknowledge);
+
+(* Latched faults are cleared only through the dedicated acknowledge input, never by a new
+  execute edge. While a fault is latched the sequence sits in step 9000, so no transaction
+  can be in flight when the acknowledge arrives. *)
+IF rtAcknowledge.Q THEN
     q_xError := FALSE;
     q_xWarning := FALSE;
     q_xTimeout := FALSE;
+    //Return to idle so that a new execute edge restarts the sequence
+    IF iStep = 9000 THEN iStep := 0; END_IF
+END_IF
+
+IF rtReInit.Q THEN xInitComplete := FALSE; END_IF
+IF rtExecute.Q  THEN
+    q_xDone	:= FALSE;
     q_asResult[iResultIndex]:= '';
     fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
     IF xInitComplete THEN

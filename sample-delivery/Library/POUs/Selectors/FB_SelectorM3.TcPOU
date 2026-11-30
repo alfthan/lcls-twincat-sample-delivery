@@ -8,6 +8,8 @@ END_VAR
 VAR_INPUT
 END_VAR
 VAR_OUTPUT
+    q_xError	:	BOOL; //Latched flow meter driver error, cleared by the meter Reset input
+    q_xTimeout	:	BOOL; //Latched flow meter driver timeout, cleared by the meter Reset input
 END_VAR
 VAR_IN_OUT
 END_VAR
@@ -69,6 +71,12 @@ VAR
     viciIndex: INT := 1;
     fmIndex: INT := 1;
 
+    //Latched flow meter driver faults
+    rtAcknowledge	: R_TRIG;
+    xErrorLatched	: BOOL;
+    xTimeoutLatched	: BOOL;
+    iFaultedFM	: INT := 1;
+
     //stComIn_EP6002P1		AT %I*	:	EL6inData22B (*KL6inData22B*);
     //stComOut_EP6002P1		AT %Q*	:	EL6outData22B (*KL6outData22B*);
 
@@ -102,21 +110,45 @@ stShaker04.q_xPwrDO := stShaker04.i_xEpics;]]></ST>
 
 (* M3 selector has two flow meters. Sample and sheath. Sample is "low flow."*)
 
+(* Latched fault handling: a driver error or timeout is held until the operator resets the
+  meter that reported it (astSelFM[].xFMReset, EPICS Reset). While the fault is latched the
+  driver is held idle, so no transaction can be in flight when the acknowledge arrives. *)
+rtAcknowledge(CLK := astSelFM[iFaultedFM].xFMReset);
+
+IF rtAcknowledge.Q THEN
+    xErrorLatched := FALSE;
+    xTimeoutLatched := FALSE;
+END_IF
+
 astSelFM[fmIndex].stCtrl.xReset := astSelFM[fmIndex].xFMReset;
 astSelFM[fmIndex].stCtrl.xCalMode := astSelFM[fmIndex].xFMModeReq;
 astSelFM[fmIndex].stCtrl.bAdr := INT_TO_BYTE(fmIndex-1);
 
+(* A latched fault holds the driver idle until it is acknowledged *)
 afbSensirionDriver[fmIndex](
-    i_xExecute:= TRUE,
+    i_xExecute:= NOT xErrorLatched AND NOT xTimeoutLatched,
+    i_xAcknowledge:= rtAcknowledge.Q,
     i_tTimeOut:= t#1s,
     iq_stSerialRXBuffer:= stSensSerial.RxBuffer,
     iq_stSerialTXBuffer:= stSensSerial.TxBuffer,
     q_stStatus=>astSelFM[fmIndex].stStat,
     i_stControl:=astSelFM[fmIndex].stCtrl);
 
-IF afbSensirionDriver[fmIndex].q_xDone OR
-    afbSensirionDriver[fmIndex].q_xError OR
-    afbSensirionDriver[fmIndex].q_xTimeout THEN
+(* Latch any driver fault against the meter that reported it *)
+IF afbSensirionDriver[fmIndex].q_xError THEN
+    xErrorLatched := TRUE;
+    iFaultedFM := fmIndex;
+END_IF
+IF afbSensirionDriver[fmIndex].q_xTimeout THEN
+    xTimeoutLatched := TRUE;
+    iFaultedFM := fmIndex;
+END_IF
+
+//Reported from the latched flags, never from the live driver status
+q_xError := xErrorLatched;
+q_xTimeout := xTimeoutLatched;
+
+IF afbSensirionDriver[fmIndex].q_xDone THEN
 
     astSelFM[fmIndex].rFlow := astSelFM[fmIndex].stStat.rFlow;
     astSelFM[fmIndex].xFMOoR := astSelFM[fmIndex].stStat.xOoR;

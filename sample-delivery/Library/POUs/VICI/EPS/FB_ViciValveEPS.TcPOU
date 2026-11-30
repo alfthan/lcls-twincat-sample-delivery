@@ -5,6 +5,7 @@
 VAR_INPUT
     iAddress : INT;
     iNumOfPorts : INT;
+    i_xAcknowledge : BOOL; //Acknowledge of the valve's latched driver fault
 END_VAR
 VAR_IN_OUT
     aPortEPS : ARRAY [*] OF E_VICI_PORT_EPS; // EPS for each port.
@@ -12,6 +13,8 @@ END_VAR
 VAR_OUTPUT
     bAllPortsLocked : BOOL;
     bExternalLock : BOOL;
+    q_xError : BOOL; //Latched driver error
+    q_xTimeout : BOOL; //Latched driver timeout
 END_VAR
 VAR
     {attribute 'pytmc' := '
@@ -57,7 +60,10 @@ iReqPos := iNewPortPos; // Update iReqPos PV  to be the safe port, otherwise whe
 
 fbNporValve(iAddress := iAddress,
             iNumOfPorts := iNumOfPorts,
-            iReqPos := iNewPortPos);
+            iReqPos := iNewPortPos,
+            i_xAcknowledge := i_xAcknowledge,
+            q_xError => q_xError,
+            q_xTimeout => q_xTimeout);
 ]]></ST>
     </Implementation>
   </POU>

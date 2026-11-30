@@ -16,6 +16,11 @@ VAR
 
     afbSensirionDriver	: FB_SensirionDriver;
 
+    //Latched driver fault handling (acknowledged with the meter Reset input)
+    rtAcknowledge	: R_TRIG;
+    xErrorLatched	:	BOOL;
+    xTimeoutLatched	:	BOOL;
+
     fbSensSerial : FB_SerialCommWrapper;
     stSensSerial : ST_SerialComm; // Holds Data
 
@@ -28,17 +33,35 @@ astSelFM.stCtrl.xReset := astSelFM.xFMReset;
 astSelFM.stCtrl.xCalMode := astSelFM.xFMModeReq;
 astSelFM.stCtrl.bAdr := 0;
 
+(* Latched fault handling: a driver error or timeout is held until the operator resets the
+  meter (astSelFM.xFMReset, EPICS Reset). While the fault is latched the driver is held idle,
+  so no transaction can be in flight when the acknowledge arrives. *)
+rtAcknowledge(CLK := astSelFM.xFMReset);
+
+IF rtAcknowledge.Q THEN
+    xErrorLatched := FALSE;
+    xTimeoutLatched := FALSE;
+END_IF
+
+(* A latched fault holds the driver idle until it is acknowledged *)
 afbSensirionDriver(
-    i_xExecute:= TRUE,
+    i_xExecute:= NOT xErrorLatched AND NOT xTimeoutLatched,
+    i_xAcknowledge:= rtAcknowledge.Q,
     i_tTimeOut:= t#1s,
     iq_stSerialRXBuffer:= stSensSerial.RxBuffer,
     iq_stSerialTXBuffer:= stSensSerial.TxBuffer,
     q_stStatus=>astSelFM.stStat,
     i_stControl:=astSelFM.stCtrl);
 
-IF afbSensirionDriver.q_xDone OR
-    afbSensirionDriver.q_xError OR
-    afbSensirionDriver.q_xTimeout THEN
+(* Latch any driver fault *)
+IF afbSensirionDriver.q_xError THEN
+    xErrorLatched := TRUE;
+END_IF
+IF afbSensirionDriver.q_xTimeout THEN
+    xTimeoutLatched := TRUE;
+END_IF
+
+IF afbSensirionDriver.q_xDone THEN
 
     astSelFM.rFlow := astSelFM.stStat.rFlow;
     astSelFM.xFMOoR := astSelFM.stStat.xOoR;

@@ -8,6 +8,7 @@ VAR_INPUT
     i_stPIDParams	:	ST_PIDParams;
     //Hold the output and pause the block
     i_Hold	:	BOOL;
+    //Acknowledge/reset: a rising edge clears the latched q_Error from a known-safe state
     i_Reset	:	BOOL;
 END_VAR
 VAR_OUTPUT
@@ -25,6 +26,10 @@ VAR
     lrCtrlOutput: LREAL;
     xFirstPass: BOOL;
     stDiag	:	ST_fbDiagnostics;
+
+    //Latched fault, cleared only by the dedicated acknowledge input i_Reset
+    rtReset	:	R_TRIG;
+    xErrorLatched	:	BOOL := FALSE;
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -32,10 +37,24 @@ END_VAR
 
 NOTE: If the PID block is having issues check the cycle time, it might be wrong.
 *)
+//Latch the fault: it stays set until i_Reset is pulsed
 IF fbPID.nErrorStatus <> 0 THEN
+    xErrorLatched := TRUE;
+END_IF
+
+(* The latched fault clears only through the dedicated acknowledge input i_Reset and only
+  from a known-safe state: the PID block reports no error *)
+rtReset(CLK := i_Reset);
+IF rtReset.Q AND fbPID.nErrorStatus = 0 THEN
+    xErrorLatched := FALSE;
+END_IF
+
+//q_Error is driven from the latched fault, never from the live PID status
+q_Error := xErrorLatched;
+
+IF xErrorLatched THEN
     eState := E_CTRL_MODE.Error;
-ELSIF fbPID.nErrorStatus = 0 AND xInitialized THEN
-    q_Error := FALSE;
+ELSIF xInitialized THEN
     IF i_Hold THEN
         eState := E_CTRL_MODE.Hold;
     ELSE
@@ -63,7 +82,6 @@ CASE eState OF
         lrCtrlOutput := lrCtrlOutput;
         bReset := TRUE;
     E_CTRL_MODE.Error:
-        q_Error := TRUE;
         lrSetpoint := 0;
         lrCtrlOutput := 0;
 END_CASE

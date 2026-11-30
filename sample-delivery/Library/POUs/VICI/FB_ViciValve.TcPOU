@@ -2,14 +2,21 @@
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_ViciValve" Id="{867cd0ab-cbb3-428d-92e9-f85cb5a24957}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_ViciValve
-(* FB for VICI RS-232 Valave*)
+(* FB for VICI RS-232 Valave
+
+Driver errors and timeouts are latched in q_xError / q_xTimeout and cleared only through the
+dedicated acknowledge input i_xAcknowledge (rising edge, driver held idle).
+*)
 
 VAR_INPUT
     iAddress : INT;
     iNumOfPorts : INT;
     iReqPos : INT;
+    i_xAcknowledge : BOOL; //Rising edge clears the latched driver fault outputs
 END_VAR
 VAR_OUTPUT
+    q_xError : BOOL; //Latched driver error
+    q_xTimeout : BOOL; //Latched driver timeout
 END_VAR
 VAR
     fbViciDriver  : FB_ViciDriver;
@@ -18,6 +25,11 @@ VAR
     stViciVlvCtrl : ST_ViciControl;
     stViciVlvStatus : ST_ViciStatus;
 
+    //Latched fault handling
+    rtAcknowledge : R_TRIG;
+    xErrorLatched : BOOL;
+    xTimeoutLatched : BOOL;
+
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -25,17 +37,37 @@ END_VAR
 stViciVlvCtrl.iAddress := iAddress;
 stViciVlvCtrl.iPortCount := iNumOfPorts;
 
+(* Latch the fault: a driver error or timeout is held until it is acknowledged *)
+IF fbViciDriver.q_xError THEN
+    xErrorLatched := TRUE;
+END_IF
+IF fbViciDriver.q_xTimeout THEN
+    xTimeoutLatched := TRUE;
+END_IF
+
+(* The latched fault clears only through the dedicated acknowledge input i_xAcknowledge.
+  While the fault is latched the driver is held idle, so no transaction can be in flight
+  when the acknowledge arrives. *)
+rtAcknowledge(CLK := i_xAcknowledge);
+IF rtAcknowledge.Q THEN
+    xErrorLatched := FALSE;
+    xTimeoutLatched := FALSE;
+END_IF
+
+//Reported from the latched flags, never from the live driver status
+q_xError := xErrorLatched;
+q_xTimeout := xTimeoutLatched;
+
+(* A latched fault holds the driver idle; acknowledging issues a fresh command *)
 fbViciDriver(
-    i_xExecute:= TRUE,
+    i_xExecute:= NOT xErrorLatched AND NOT xTimeoutLatched,
     i_tTimeOut:= t#10s,
     i_stControl:= stViciVlvCtrl,
     iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
     iq_stSerialTXBuffer:= stViciSerial.TxBuffer,
     q_stStatus=> stViciVlvStatus);
 
-IF 	fbViciDriver.q_xDone OR
-    fbViciDriver.q_xError OR
-    fbViciDriver.q_xTimeout THEN
+IF NOT xErrorLatched AND NOT xTimeoutLatched AND fbViciDriver.q_xDone THEN
     (* reset function for next time *)
     fbViciDriver(i_xExecute:=FALSE,
         iq_stSerialRXBuffer:= stViciSerial.RxBuffer,

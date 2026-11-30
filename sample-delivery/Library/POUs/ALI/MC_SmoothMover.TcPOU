@@ -10,6 +10,7 @@ VAR_INPUT
     ReqAbsPos : LREAL; //A
     Enable	:	BOOL; //While true the block will accept new positions and attempt to move to them if they are different
     Execute	:	BOOL; //Will retry a move if the target position is the same
+    Acknowledge	:	BOOL; //Rising edge clears the latched Error output, only from a known-safe state
 END_VAR
 VAR_OUTPUT
     Done	:	BOOL;
@@ -22,6 +23,8 @@ VAR
     imcBlockIndex: INT;
     ReqAbsPosPrevious	: LREAL;
     rtExecute: R_TRIG;
+    rtAcknowledge: R_TRIG;
+    xErrorLatched: BOOL; //Latched fault, cleared only by Acknowledge
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -31,6 +34,9 @@ A. Wallace
 
 Enable means the block will always aquire new positions as they are updated. Execute
 can be used to retry a move.
+
+Error is latched: it is set by any MC_MoveAbsolute error and cleared only by a rising edge on
+Acknowledge, and only while both motion blocks report no error.
 *)
 
 
@@ -54,7 +60,19 @@ FOR iI := 1 TO 2 DO
     mcMoveAbsolute[iI](Axis := Axis, Velocity:=Velocity, BufferMode:=MC_Aborting);
 END_FOR
 
-Error := mcMoveAbsolute[1].Error OR mcMoveAbsolute[2].Error;
+//Latch the fault: a move error is held until it is explicitly acknowledged
+IF mcMoveAbsolute[1].Error OR mcMoveAbsolute[2].Error THEN
+    xErrorLatched := TRUE;
+END_IF
+
+//The latched fault clears only through the Acknowledge input and only from a known-safe
+//state: both motion blocks report no error
+rtAcknowledge(CLK := Acknowledge);
+IF rtAcknowledge.Q AND NOT mcMoveAbsolute[1].Error AND NOT mcMoveAbsolute[2].Error THEN
+    xErrorLatched := FALSE;
+END_IF
+
+Error := xErrorLatched;
 Done S= mcMoveAbsolute[1].Done OR mcMoveAbsolute[2].Done;
 Busy := mcMoveAbsolute[1].Busy OR mcMoveAbsolute[2].Busy;
 Done R= Busy OR Error;]]></ST>

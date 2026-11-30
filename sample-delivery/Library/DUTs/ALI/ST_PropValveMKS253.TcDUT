@@ -29,6 +29,13 @@ STRUCT
     xLLS	:	BOOL;
     //Top speed for the valve
     lrMaxSpeed	:	LREAL := 100; //deg/sec
+
+    //EPICS Reset / acknowledge of the latched fault (rising edge)
+    {attribute 'pytmc' := '
+        pv: Reset
+        io: o
+     '}
+    xReset	:	BOOL;
 END_STRUCT
 END_TYPE
 ]]></Declaration>

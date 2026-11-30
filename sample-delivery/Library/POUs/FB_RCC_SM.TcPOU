@@ -52,7 +52,8 @@ RCC_VRC_03_OPEN_OK := (stRCC_GCP_01.rPRESS < RCC_GCP_01_INTERLOCK_SETPOINT AND s
 RCC_VRC_04_OPEN_OK := ( stRCC_VRC_02.i_xClsLS AND NOT stRCC_VRC_02.q_xOPN_DO ) AND
                                       ( stRCC_VRC_03.i_xClsLS AND NOT stRCC_VRC_03.q_xOPN_DO ) ;
 
-IF bStop THEN
+(* A stop request must not dismiss a latched fault: only bClearError clears the ERROR state *)
+IF bStop AND eCurrentState <> E_RCC_STATES.ERROR THEN
     eCurrentState:= E_RCC_STATES.INIT;
 END_IF
 
@@ -63,6 +64,7 @@ END_IF
         stRCC_VRC_03.q_xOPN_DO := FALSE;
         stRCC_VRC_04.q_xOPN_DO := FALSE;
 
+        //The latched fault clears only through the dedicated acknowledge input bClearError
         IF bClearError THEN
             eCurrentState := E_RCC_STATES.IDLE;
             bError := FALSE;
