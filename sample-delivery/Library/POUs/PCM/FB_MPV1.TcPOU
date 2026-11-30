@@ -22,8 +22,10 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[PropAir1(iq_stRegProp:=stPropAir1, iDEVICE_MAX_PRESSURE := 100);
-PropAir1(iq_stRegProp:=stPropAir1, iDEVICE_MAX_PRESSURE := 100);]]></ST>
+      <ST><![CDATA[// Channel 1 (PropAir:01): compute pressure, clamp setpoint, drive 0-10 V output
+PropAir1(iq_stRegProp:=stPropAir1, iDEVICE_MAX_PRESSURE := 100);
+// Channel 2 (PropAir:02): same, on its own regulator struct
+PropAir2(iq_stRegProp:=stPropAir2, iDEVICE_MAX_PRESSURE := 100);]]></ST>
     </Implementation>
   </POU>
 </TcPlcObject>
