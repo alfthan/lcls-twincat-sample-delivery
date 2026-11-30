@@ -1,36 +1,102 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_VICI_EPS_LOGIC" Id="{79a477eb-cca3-419f-8b1e-8d6d23651e0e}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_VICI_EPS_LOGIC
+(*
+    Evaluates the EPS lock bits of every VICI valve port and decides which
+    port the valve is allowed to move to.
+
+    Usage:
+    - One instance per valve.
+    - aPortEPS is wired to the valve's port EPS array. It is declared as
+      ARRAY [*], so the real span of the array the caller passes is
+      resolved with LOWER_BOUND / UPPER_BOUND instead of being assumed.
+    - iReqPort and iPrevPort come from the caller (ultimately EPICS) and
+      iNumPorts comes from configuration. All three are treated as
+      untrusted values and are validated before they are used.
+
+    Objectives:
+    - Keep the requested port when its EPS is OK, or when the override is
+      set.
+    - Hold the previous port when the requested port is locked.
+    - Never dereference an invalid VAR_IN_OUT reference and never subscript
+      aPortEPS with an unvalidated index or count: such a cycle is rejected
+      (the port selection is held), bInvalidRequest is set and no
+      array-bounds exception can fault the task.
+
+    History:
+    - 2026-11-30: validate the VAR_IN_OUT reference (__ISVALIDREF) and the
+      port indices/count against the aPortEPS bounds, reject out-of-range
+      requests and expose bInvalidRequest (audit finding #516).
+    - Initial version: EPS evaluation, override timer and port selection.
+*)
 VAR_INPUT
-    iReqPort : INT;
-    iPrevPort : INT;
-    iNumPorts : INT;
+    iReqPort : INT; // Requested port index; must lie within the aPortEPS bounds.
+    iPrevPort : INT; // Last active port index; 0 means no port was active yet.
+    iNumPorts : INT; // Number of ports in use; clamped to the aPortEPS bounds.
 END_VAR
 VAR_IN_OUT
     aPortEPS : ARRAY [*] OF E_VICI_PORT_EPS; // EPS for each port.
-    bOverride : BOOL;
+    bOverride : BOOL; // Manual override; cleared by the override timer.
 END_VAR
 VAR_OUTPUT
-    bAllPortsLocked : BOOL;
+    bAllPortsLocked : BOOL; // TRUE when every enabled port reports EPS not OK.
     bExternalLockSignal : BOOL; // Signals if previously active port becomes locked.
-    iNewPortPos : INT;
-    tEPS_TimerCountDown : STRING;
+    iNewPortPos : INT; // Port the valve is allowed to move to.
+    tEPS_TimerCountDown : STRING; // Remaining override time, for the HMI.
+    bInvalidRequest : BOOL; // TRUE when the port request was rejected as out of range.
 END_VAR
 VAR
-    fbTimer : TON;
-    tEPS_OVRD_RESET_TIME : TIME := T#1m;
-    fbEPS : FB_EPS;
-    iIndex : INT := 1;
-    iEPS_NOT_OK_COUNT : INT;
+    fbTimer : TON; // Counts down the override time.
+    tEPS_OVRD_RESET_TIME : TIME := T#1m; // Duration of the override.
+    fbEPS : FB_EPS; // EPS evaluation helper.
+    iIndex : INT := 1; // Loop index over the ports.
+    iEPS_NOT_OK_COUNT : INT; // Number of ports that report EPS not OK.
 
+    // Validation state, re-derived every cycle from the array passed in.
+    iFirstPort : INT := 1; // Lower bound of aPortEPS.
+    iLastPort : INT := 1; // Upper bound of aPortEPS.
+    iNumPortsInRange : INT; // iNumPorts clamped into [iFirstPort, iLastPort].
+    bReqPortInRange : BOOL; // TRUE when iReqPort may be used as a subscript.
+    bPrevPortInRange : BOOL; // TRUE when iPrevPort may be used as a subscript.
 END_VAR
 ]]></Declaration>
     <Implementation>
       <ST><![CDATA[M_RESET_EPS_TIMER();
 
-// Evaluate all EPS
-FOR iIndex := 1 TO iNumPorts BY 1 DO
+// Do not trust this cycle until the reference and the indices are validated.
+bInvalidRequest := FALSE;
+
+// Checking the VAR_IN_OUT reference, leave the current cycle in case of an
+// invalid reference: an invalid reference must never be dereferenced.
+IF NOT __ISVALIDREF(aPortEPS) THEN
+    bAllPortsLocked := FALSE;
+    bExternalLockSignal := FALSE;
+    bInvalidRequest := TRUE;
+    RETURN;
+END_IF
+
+// aPortEPS is declared ARRAY [*], so its span depends on the array the caller
+// passed in: resolve it here instead of assuming [1..iNumPorts].
+iFirstPort := LOWER_BOUND(aPortEPS, 1);
+iLastPort := UPPER_BOUND(aPortEPS, 1);
+
+// Clamp the externally supplied port count into that span so the evaluation
+// loop can never run past the end of the array.
+iNumPortsInRange := iNumPorts;
+IF iNumPortsInRange > iLastPort THEN
+    iNumPortsInRange := iLastPort;
+ELSIF iNumPortsInRange < iFirstPort THEN
+    // No port enabled at all: keep the evaluation loop from running.
+    iNumPortsInRange := iFirstPort - 1;
+END_IF
+
+// Validate the externally supplied indices before any subscript.
+bReqPortInRange := (iReqPort >= iFirstPort) AND (iReqPort <= iNumPortsInRange);
+bPrevPortInRange := (iPrevPort >= iFirstPort) AND (iPrevPort <= iNumPortsInRange);
+
+// Evaluate all EPS, only within the validated range
+FOR iIndex := iFirstPort TO iNumPortsInRange BY 1 DO
 
     fbEPS(eps := aPortEPS[iIndex].stEPS);
 
@@ -43,19 +109,33 @@ FOR iIndex := 1 TO iNumPorts BY 1 DO
 
 END_FOR
 
-iNewPortPos := iPrevPort;
-IF aPortEPS[iReqPort].stEPS.bEPS_OK OR bOverride THEN
-    iNewPortPos := iReqPort;
-    aPortEPS[iReqPort].ePortStatus := E_VICI_EPS_PORT_STATUS.ACTIVE;
+// Hold the last valid selection when the previous port is not usable (first
+// scan, or a stale value handed over by the caller).
+IF bPrevPortInRange THEN
+    iNewPortPos := iPrevPort;
 END_IF
 
-IF (iReqPort = iPrevPort) AND (aPortEPS[iPrevPort].ePortStatus = E_VICI_EPS_PORT_STATUS.LOCKED) AND NOT bOverride THEN
-    bExternalLockSignal := TRUE;
-ELSIF  (iReqPort = iPrevPort) AND (aPortEPS[iPrevPort].ePortStatus <> E_VICI_EPS_PORT_STATUS.LOCKED) OR bOverride THEN
-    bExternalLockSignal := FALSE;
+// Only a validated request may subscript (and mark active) the array.
+IF bReqPortInRange THEN
+    IF aPortEPS[iReqPort].stEPS.bEPS_OK OR bOverride THEN
+        iNewPortPos := iReqPort;
+        aPortEPS[iReqPort].ePortStatus := E_VICI_EPS_PORT_STATUS.ACTIVE;
+    END_IF
+ELSE
+    // Out-of-range request: reject the cycle, keep the current port.
+    bInvalidRequest := TRUE;
 END_IF
 
-IF iEPS_NOT_OK_COUNT = iNumPorts AND NOT bOverride THEN
+// Lock transition of the active port; both indices must be usable.
+IF bPrevPortInRange THEN
+    IF (iReqPort = iPrevPort) AND (aPortEPS[iPrevPort].ePortStatus = E_VICI_EPS_PORT_STATUS.LOCKED) AND NOT bOverride THEN
+        bExternalLockSignal := TRUE;
+    ELSIF  (iReqPort = iPrevPort) AND (aPortEPS[iPrevPort].ePortStatus <> E_VICI_EPS_PORT_STATUS.LOCKED) OR bOverride THEN
+        bExternalLockSignal := FALSE;
+    END_IF
+END_IF
+
+IF (iEPS_NOT_OK_COUNT = iNumPortsInRange) AND NOT bOverride THEN
     bAllPortsLocked := TRUE;
 ELSE
     bAllPortsLocked := FALSE;
@@ -63,7 +143,6 @@ END_IF
 
 iIndex := 1;
 iEPS_NOT_OK_COUNT := 0;
-
 ]]></ST>
     </Implementation>
     <Method Name="M_RESET_EPS_TIMER" Id="{753f5f4a-0a99-4c0c-9d78-aa519bd706dc}">

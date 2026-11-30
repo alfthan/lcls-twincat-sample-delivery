@@ -32,6 +32,7 @@ TestAllPortsLockedExpectbAllPortsLockedToBeTrue();
 TestEpsPortStatusChangeExpectPortStatusToChange();
 TestLockedPortMovesWithOverrideExpectPortToMove();
 TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires();
+TestOutOfRangePortRequestExpectRejected();
 ]]></ST>
     </Implementation>
     <Method Name="TestActivePortBecomesLockedExpectExternalSignalSetTrue" Id="{410125a3-8cc0-4ee9-90f5-443f51d6ea3e}">
@@ -505,6 +506,141 @@ AssertEquals_INT(Expected:= 1 ,
     Actual:= iReqNewPort,
     Message:= 'VICI EPS MOVED TO BLOCKED PORT');
 
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestOutOfRangePortRequestExpectRejected" Id="{c4f0f6d1-2b1a-4a55-9f3c-7d1a9e6b8c21}">
+      <Declaration><![CDATA[METHOD TestOutOfRangePortRequestExpectRejected :  REFERENCE TO FB_Test
+VAR_INPUT
+END_VAR
+VAR
+    fbViciEPS : FB_VICI_EPS_LOGIC;
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
+    fbEPS : FB_EPS;
+    bAllPortsLocked : BOOL;
+    bExternalSignal : BOOL;
+    bRequestRejected : BOOL;
+    bOverride : BOOL := FALSE;
+    iReqNewPort : INT;
+    iNumPorts : INT := 4;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestOutOfRangePortRequestExpectRejected');
+
+// All ports report EPS OK, so a valid request is expected to be honoured.
+fbEPS(eps:=aEPS[1].stEPS);
+fbEPS.setBit(0, TRUE);
+
+fbEPS(eps:=aEPS[2].stEPS);
+fbEPS.setBit(0, TRUE);
+
+fbEPS(eps:=aEPS[3].stEPS);
+fbEPS.setBit(0, TRUE);
+
+fbEPS(eps:=aEPS[4].stEPS);
+fbEPS.setBit(0, TRUE);
+
+// VALID REQUEST: PORT 1
+fbViciEPS(aPortEPS := aEPS,
+    iReqPort := 1,
+    iPrevPort := iReqNewPort,
+    bOverride := bOverride,
+    iNumPorts := iNumPorts,
+    bExternalLockSignal => bExternalSignal,
+    bAllPortsLocked => bAllPortsLocked,
+    iNewPortPos => iReqNewPort,
+    bInvalidRequest => bRequestRejected);
+
+AssertEquals_INT(Expected:= 1,
+    Actual:= iReqNewPort,
+    Message:= 'VICI EPS DID NOT MOVE TO A VALID PORT');
+
+AssertEquals_BOOL(Expected:= FALSE,
+    Actual:= bRequestRejected,
+    Message:= 'VALID PORT REQUEST WAS FLAGGED AS INVALID');
+
+// REQUEST ONE PORT PAST THE ARRAY UPPER BOUND: REJECTED, PORT IS HELD
+fbViciEPS(aPortEPS := aEPS,
+    iReqPort := iNumPorts + 1,
+    iPrevPort := iReqNewPort,
+    bOverride := bOverride,
+    iNumPorts := iNumPorts,
+    bExternalLockSignal => bExternalSignal,
+    bAllPortsLocked => bAllPortsLocked,
+    iNewPortPos => iReqNewPort,
+    bInvalidRequest => bRequestRejected);
+
+AssertEquals_INT(Expected:= 1,
+    Actual:= iReqNewPort,
+    Message:= 'VICI EPS MOVED TO A PORT BEYOND THE ARRAY BOUNDS');
+
+AssertEquals_BOOL(Expected:= TRUE,
+    Actual:= bRequestRejected,
+    Message:= 'OUT OF RANGE PORT REQUEST WAS NOT REJECTED');
+
+// REQUEST PORT 0 WITH OVERRIDE SET: STILL REJECTED
+bOverride := TRUE;
+
+fbViciEPS(aPortEPS := aEPS,
+    iReqPort := 0,
+    iPrevPort := iReqNewPort,
+    bOverride := bOverride,
+    iNumPorts := iNumPorts,
+    bExternalLockSignal => bExternalSignal,
+    bAllPortsLocked => bAllPortsLocked,
+    iNewPortPos => iReqNewPort,
+    bInvalidRequest => bRequestRejected);
+
+AssertEquals_INT(Expected:= 1,
+    Actual:= iReqNewPort,
+    Message:= 'VICI EPS MOVED TO PORT 0');
+
+AssertEquals_BOOL(Expected:= TRUE,
+    Actual:= bRequestRejected,
+    Message:= 'PORT 0 REQUEST WAS NOT REJECTED');
+
+// NEGATIVE REQUEST: REJECTED AS WELL
+fbViciEPS(aPortEPS := aEPS,
+    iReqPort := -1,
+    iPrevPort := iReqNewPort,
+    bOverride := bOverride,
+    iNumPorts := iNumPorts,
+    bExternalLockSignal => bExternalSignal,
+    bAllPortsLocked => bAllPortsLocked,
+    iNewPortPos => iReqNewPort,
+    bInvalidRequest => bRequestRejected);
+
+AssertEquals_INT(Expected:= 1,
+    Actual:= iReqNewPort,
+    Message:= 'VICI EPS MOVED TO A NEGATIVE PORT');
+
+AssertEquals_BOOL(Expected:= TRUE,
+    Actual:= bRequestRejected,
+    Message:= 'NEGATIVE PORT REQUEST WAS NOT REJECTED');
+
+// A PORT COUNT BEYOND THE ARRAY MUST BE CLAMPED, NOT FAULT
+bOverride := FALSE;
+iNumPorts := 12;
+
+fbViciEPS(aPortEPS := aEPS,
+    iReqPort := 2,
+    iPrevPort := iReqNewPort,
+    bOverride := bOverride,
+    iNumPorts := iNumPorts,
+    bExternalLockSignal => bExternalSignal,
+    bAllPortsLocked => bAllPortsLocked,
+    iNewPortPos => iReqNewPort,
+    bInvalidRequest => bRequestRejected);
+
+AssertEquals_INT(Expected:= 2,
+    Actual:= iReqNewPort,
+    Message:= 'VICI EPS DID NOT MOVE WITH AN OVER-SIZED PORT COUNT');
+
+AssertEquals_BOOL(Expected:= FALSE,
+    Actual:= bRequestRejected,
+    Message:= 'IN RANGE REQUEST WAS REJECTED WITH AN OVER-SIZED PORT COUNT');
 
 TEST_FINISHED();]]></ST>
       </Implementation>
