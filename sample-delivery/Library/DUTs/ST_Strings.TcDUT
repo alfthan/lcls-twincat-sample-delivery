@@ -1,69 +1,99 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <DUT Name="ST_Strings" Id="{732f2c27-82d7-468b-9b70-d5e6f1796e6b}">
-    <Declaration><![CDATA[TYPE ST_Strings :
+    <Declaration><![CDATA[(*
+    ST_Strings - twelve sample-name labels for one 12-position selector.
+
+    PURPOSE
+        Holds one operator-entered sample name for each of the twelve
+        positions (Vici valve ports 1..12) of an M3 sample-delivery selector,
+        so a position can be identified by the sample it holds instead of by
+        its port number alone.
+
+    USAGE
+        Declared as stSampleNames in ST_SelectorM3 and published by pytmc as
+        <prefix>:SEL:x:SampleNames:01 .. :12 (waveform CHAR[80], io: io). The
+        PLC only stores and republishes the strings, no logic reads them.
+        Operators set them from EPICS and the IOC autosaves them, so they are
+        labels for people, not machine state.
+
+    OBJECTIVES
+        - Give every selector position a member-level meaning in the source,
+          so the generated PVs say what each string is for.
+        - Keep the twelve labels reviewable in one place.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Added this header and the per-member comments (audit finding
+            #1410, convention conv_321640e095c0). Members and pytmc pragmas
+            unchanged.
+
+    NOTE
+        The members are text, not measurements: no units, scaling or limits
+        apply, and an empty string means the position is not labelled.
+*)
+TYPE ST_Strings :
 STRUCT
-    (* Twelve strings used to store sample names *)
     {attribute 'pytmc' := '
         pv: 01
         io: io
      '}
-     s1 : STRING;
+     s1 : STRING;   (* Sample name for selector position 1 (Vici port 1); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 02
         io: io
      '}
-     s2 : STRING;
+     s2 : STRING;   (* Sample name for selector position 2 (Vici port 2); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 03
         io: io
      '}
-     s3 : STRING;
+     s3 : STRING;   (* Sample name for selector position 3 (Vici port 3); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 04
         io: io
      '}
-     s4 : STRING;
+     s4 : STRING;   (* Sample name for selector position 4 (Vici port 4); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 05
         io: io
      '}
-     s5 : STRING;
+     s5 : STRING;   (* Sample name for selector position 5 (Vici port 5); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 06
         io: io
      '}
-     s6 : STRING;
+     s6 : STRING;   (* Sample name for selector position 6 (Vici port 6); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 07
         io: io
      '}
-     s7 : STRING;
+     s7 : STRING;   (* Sample name for selector position 7 (Vici port 7); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 08
         io: io
      '}
-     s8 : STRING;
+     s8 : STRING;   (* Sample name for selector position 8 (Vici port 8); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 09
         io: io
      '}
-     s9 : STRING;
+     s9 : STRING;   (* Sample name for selector position 9 (Vici port 9); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 10
         io: io
      '}
-     s10 : STRING;
+     s10 : STRING;   (* Sample name for selector position 10 (Vici port 10); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 11
         io: io
      '}
-     s11 : STRING;
+     s11 : STRING;   (* Sample name for selector position 11 (Vici port 11); free text, 80 chars max, no units *)
      {attribute 'pytmc' := '
         pv: 12
         io: io
      '}
-     s12 : STRING;
+     s12 : STRING;   (* Sample name for selector position 12 (Vici port 12); free text, 80 chars max, no units *)
 END_STRUCT
 END_TYPE
 ]]></Declaration>
