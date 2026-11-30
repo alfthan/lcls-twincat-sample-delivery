@@ -1,7 +1,42 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <DUT Name="ST_ManifoldValve" Id="{f073cd80-1d86-4317-ae5a-812f4c6d74ea}">
-    <Declaration><![CDATA[TYPE ST_ManifoldValve :
+    <Declaration><![CDATA[(*
+    ST_ManifoldValve - EPICS interface data for one gas-manifold valve.
+
+    PURPOSE
+        Holds the complete command, status and configuration data of a
+        single gas-manifold valve, so FB_GasManifold and FB_ManiValve can
+        drive and report that valve through one struct instead of loose
+        terminals.
+
+    USAGE
+        One instance per valve. FB_GasManifold declares
+        stValve : ARRAY [1..MANIFOLD_VALVES] OF ST_ManifoldValve and runs
+        each element through FB_ManiValve (VAR_IN_OUT iq_valve). The
+        deployment program supplies the physical open readback per channel,
+        e.g. stValve[1].ixOPN :=
+        TIIB[Gas_Mani_ValveRbk (EP2338-0001)]^Channel 1^Input.
+        The EPICS PV names are set by the pytmc pragmas on the members
+        below.
+
+    OBJECTIVES
+        - Expose the open request (xSW) and the open readback (ixOPN)
+          separately, so commanded and actual valve state can be compared.
+        - Keep the valve fail-safe: these valves are normally open, so
+          FB_ManiValve drives qxDO low to close and needs xILK and xSW TRUE
+          to open.
+        - Keep every member EPICS-visible with a stable PV name.
+
+    HISTORY
+        2025-05-29 / Josue Zamudio
+            DUT introduced with the project restructure.
+        2026-11-30 / Scirix Agent
+            Added this header and commented ixOPN and sName; documentation
+            only, no behaviour change (audit finding #1401, convention
+            conv_321640e095c0).
+*)
+TYPE ST_ManifoldValve :
 STRUCT
 
     (* Controls *)
@@ -21,7 +56,7 @@ STRUCT
         pv: OpenSW
         io: i
      '}
-    ixOPN AT %I*: BOOL;
+    ixOPN AT %I*: BOOL; //open readback from the valve limit switch (TRUE = valve reported open)
 
     (* Soft variables *)
     {attribute 'pytmc' := '
@@ -34,7 +69,7 @@ STRUCT
         pv: Name
         io: i
     '}
-    sName: STRING;
+    sName: STRING; //valve name for diagnostics and the EPICS Name PV
 
 END_STRUCT
 END_TYPE
