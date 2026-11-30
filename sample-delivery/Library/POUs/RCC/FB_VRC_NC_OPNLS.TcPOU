@@ -2,8 +2,22 @@
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_VRC_NC_OPNLS" Id="{4087b7de-e026-407d-a0dc-7fba50f05dbf}" SpecialFunc="None">
     <Declaration><![CDATA[(* This Function Block Implements Basic Functionality for ChemRIX NC valve, which has one NC LS mounting at Open position.
+Position evaluation, re-evaluated every scan from the open limit switch (i_xOpnLS) and the open command (q_xOPN_DO):
+    i_xOpnLS AND q_xOPN_DO          -> eState := OPEN
+    i_xOpnLS AND NOT q_xOPN_DO      -> eState := INVALID (LS made while not commanded open)
+    NOT i_xOpnLS AND NOT q_xOPN_DO  -> eState := CLOSED
+    NOT i_xOpnLS AND q_xOPN_DO      -> eState := INVALID (commanded open but LS not made)
+    anything else                   -> eState := INVALID (default ELSE)
+Every combination assigns eState, so an inconsistent LS/command pair can no longer retain a stale position.
+An INVALID result is a live fault, not a diagnostic: it raises bErrorPresent with sErrorMessage
+'<sPath> Invalid Valve Position', and ACT_Logger reports 'Valve invalid position.' (Critical) on the state
+change. eState is published as POS_STATE (mbbi OPEN/CLOSED/MOVING/INVALID/OPEN_F).
 This function block is interloked by an input (i_xExtILK_OK). This is so developers can interface with custom
-interlocking logic outside this function block.*)
+interlocking logic outside this function block.
+HISTORY
+    2026-11-30 / Scirix Agent: restored the four-case position evaluation and its default ELSE (audit
+    finding #lk3genbk0c3zj31vk5z4, task #558); only OPEN/CLOSED were assigned, so the INVALID error and
+    logger paths were unreachable.*)
 (* Note Interlock Logic is External *)
 {attribute 'no_check'}
 FUNCTION_BLOCK FB_VRC_NC_OPNLS EXTENDS FB_Valve
@@ -55,10 +69,18 @@ IF xFirstPass THEN
 END_IF
 
 
+(* Position evaluation, four cases plus default ELSE (see header comment). The two inconsistent
+LS/command combinations are faults, so eState is never left at its previous value. *)
 IF iq_stValve.i_xOpnLS AND iq_stValve.q_xOPN_DO THEN
     iq_stValve.eState:=OPEN;
+ELSIF iq_stValve.i_xOpnLS AND NOT iq_stValve.q_xOPN_DO THEN
+    iq_stValve.eState:=INVALID;
 ELSIF NOT iq_stValve.i_xOpnLS AND NOT iq_stValve.q_xOPN_DO THEN
     iq_stValve.eState:=CLOSED;
+ELSIF NOT iq_stValve.i_xOpnLS AND iq_stValve.q_xOPN_DO THEN
+    iq_stValve.eState:=INVALID;
+ELSE
+    iq_stValve.eState:=INVALID;
 END_IF
 
 (*evaluate Valve open external interlock*)
