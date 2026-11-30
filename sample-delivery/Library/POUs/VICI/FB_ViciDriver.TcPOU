@@ -93,9 +93,9 @@ CASE iStep OF
 
     5000: (* Set position*)
         (* Limit the requested position to the valid possible positions *)
-        IF i_stControl.iReqPos > i_stControl.iPortCount OR i_stControl.iReqPos < 1 THEN
+        IF i_stControl.iReqPos > i_stControl.iPortCount OR i_stControl.iReqPos < gc_iViciPortMin THEN
             q_sResult := CONCAT('in step 5000 port range exceeded: ',FBViciTransaction.q_sResponseData);
-            i_stControl.iReqPos := LIMIT(1, i_stControl.iReqPos, i_stControl.iPortCount);
+            i_stControl.iReqPos := LIMIT(gc_iViciPortMin, i_stControl.iReqPos, i_stControl.iPortCount);
         END_IF
         (* Mirror the "clock" value across the vertical axis of symmetry *)
         iReqPosReverse := (i_stControl.iPortCount + 1) - i_stControl.iReqPos;

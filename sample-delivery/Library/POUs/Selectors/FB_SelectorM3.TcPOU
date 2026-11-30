@@ -1,7 +1,26 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <POU Name="FB_SelectorM3" Id="{a6869ee8-a1a6-4578-87e8-3c9673bf57ea}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_SelectorM3
+    <Declaration><![CDATA[(*
+    FB_SelectorM3
+    M3 sample-delivery selector: two Vici valves kept on the same port by
+    FB_SelectorSync, four shaker power outputs and two Sensirion flow meters
+    polled round-robin over one serial link.
+
+    Usage: declare one instance in the deployment program, call it every cycle
+    and expose stSelector / stShaker* to EPICS through pytmc.
+
+    Objectives:
+    - Clamp the externally requested valve positions to the valve span before
+      they reach the driver (gc_iViciPortMin, ST_ViciControl.iPortCount).
+    - Bound every serial transaction (gc_tViciSerialTimeout,
+      gc_tSensirionSerialTimeout) so a missing reply faults instead of hanging.
+
+    Author: sample-delivery maintainers
+    History: 2026-11-30 Replaced the hard-coded valve-position clamp bounds and
+                        serial timeouts with the named constants in GVL_SAMPLE.
+*)
+FUNCTION_BLOCK FB_SelectorM3
 VAR CONSTANT
 
 END_VAR
@@ -83,8 +102,8 @@ Sensirion();
 //Valve control
 ///////////////////////////////////
     fbSelectorSync(iq_stSelector:=stSelector);
-    stSelector.astViciVlvCtrl[1].iReqPos := LIMIT(1, stSelector.iVici1ReqPos, 12);
-    stSelector.astViciVlvCtrl[2].iReqPos := LIMIT(1, stSelector.iVici2ReqPos, 12);
+    stSelector.astViciVlvCtrl[1].iReqPos := LIMIT(gc_iViciPortMin, stSelector.iVici1ReqPos, stSelector.astViciVlvCtrl[1].iPortCount);
+    stSelector.astViciVlvCtrl[2].iReqPos := LIMIT(gc_iViciPortMin, stSelector.iVici2ReqPos, stSelector.astViciVlvCtrl[2].iPortCount);
     ViciDrivers();
 
     //for epics readback to be consistent
@@ -108,7 +127,7 @@ astSelFM[fmIndex].stCtrl.bAdr := INT_TO_BYTE(fmIndex-1);
 
 afbSensirionDriver[fmIndex](
     i_xExecute:= TRUE,
-    i_tTimeOut:= t#1s,
+    i_tTimeOut:= gc_tSensirionSerialTimeout,
     iq_stSerialRXBuffer:= stSensSerial.RxBuffer,
     iq_stSerialTXBuffer:= stSensSerial.TxBuffer,
     q_stStatus=>astSelFM[fmIndex].stStat,
@@ -154,7 +173,7 @@ fbViciSerial(stSerialComm := stViciSerial);]]></ST>
 
 afbViciDriver[viciIndex](
     i_xExecute:= TRUE,
-    i_tTimeOut:= t#10s,
+    i_tTimeOut:= gc_tViciSerialTimeout,
     i_stControl:= stSelector.astViciVlvCtrl[viciIndex],
     iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
     iq_stSerialTXBuffer:= stViciSerial.TxBuffer,

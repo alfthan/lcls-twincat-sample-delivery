@@ -41,7 +41,7 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[iReqPos := LIMIT(1,iReqPos, iNumOfPorts); // KEEP EPS array index within bounds
+      <ST><![CDATA[iReqPos := LIMIT(gc_iViciPortMin, iReqPos, iNumOfPorts); // KEEP EPS array index within bounds
 
 fbViciEPS(aPortEPS := aPortEPS,
     iReqPort := iReqPos,

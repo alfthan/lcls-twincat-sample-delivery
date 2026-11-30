@@ -1,8 +1,32 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <GVL Name="GVL_SAMPLE" Id="{b2864d8f-27b9-49d7-a36f-f3e6d25b7296}">
-    <Declaration><![CDATA[VAR_GLOBAL
-    g_xFirstPass: BOOL := TRUE;
+    <Declaration><![CDATA[(*
+    GVL_SAMPLE
+    Global variables of the sample-delivery library.
+
+    g_xFirstPass is TRUE on the first PLC scan only; startup logic that has to
+    run exactly once (latch and valve-sync initialisation) keys off it.
+
+    The gc_* entries are compile time constants: cross-cutting limits and
+    timeouts that must stay identical everywhere they are used. Change them
+    here, never at the point of use.
+    Author: sample-delivery maintainers
+    History: 2026-11-30 Declared the Vici position span and the serial reply
+                        timeouts as named constants.
+*)
+VAR_GLOBAL
+    g_xFirstPass: BOOL := TRUE; // TRUE during the first PLC scan only, FALSE afterwards
+END_VAR
+
+VAR_GLOBAL CONSTANT
+    // Lowest valid Vici valve position. The upper bound is the span of the
+    // valve itself (ST_ViciControl.iPortCount, 12 ports on the M3 selector).
+    gc_iViciPortMin : INT := 1;
+    // Maximum wait for a reply from a Vici valve before the driver faults.
+    gc_tViciSerialTimeout : TIME := T#10S;
+    // Maximum wait for a reply from a Sensirion flow meter before the driver faults.
+    gc_tSensirionSerialTimeout : TIME := T#1S;
 END_VAR]]></Declaration>
   </GVL>
 </TcPlcObject>
