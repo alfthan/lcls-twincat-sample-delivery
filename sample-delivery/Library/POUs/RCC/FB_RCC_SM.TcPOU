@@ -1,7 +1,25 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_RCC_SM" Id="{47a0acf2-060b-4e55-9edc-089d8f8e62bc}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_RCC_SM
+    <Declaration><![CDATA[(*
+    FB_RCC_SM
+    Purpose:  State machine for one RCC valve cycle (wait - vent - drain - backfill).
+              Each state performs one action and transitions on a documented condition,
+              so the block never blocks the PLC cycle.
+    Usage:    Instantiated by FB_RCC, which wires the process data (ST_VRC / ST_VG) and
+              the ST_RCC control struct. bStartCycle runs a cycle, bStop aborts it and
+              bClearError resets a latched ERROR.
+    Objectives:
+              - Keep the RCC valve commands, timings and interlock permits inside this block.
+              - Report every state transition through the project's shared logger
+                (FB_LogMessage from LCLS General) as one structured event, instead of
+                writing ad-hoc strings into sLogMessage on every scan.
+              - Keep sLogMessage as the EPICS readback of the current state; it is only
+                refreshed when the state changes.
+    History:  2026-11-30  Diagnostics refactor: state transitions are logged through the
+                          shared logger; sLogMessage is no longer rewritten every scan.
+*)
+FUNCTION_BLOCK FB_RCC_SM
 VAR_IN_OUT
     stRCC_VRC_01 : ST_VRC;
     stRCC_VRC_02 : ST_VRC;
@@ -26,7 +44,7 @@ VAR_IN_OUT
     RCC_GCP_01_INTERLOCK_SETPOINT : REAL;
     xSystemOverrideMode_RCC : BOOL;
     eCurrentState : INT;
-    sLogMessage : T_MaxString;
+    sLogMessage : T_MaxString; // EPICS readback of the current state, refreshed on transitions only
 
     RCC_VRC_01_OPEN_OK : BOOL;
     RCC_VRC_02_OPEN_OK : BOOL;
@@ -34,8 +52,14 @@ VAR_IN_OUT
     RCC_VRC_04_OPEN_OK : BOOL;
 END_VAR
 VAR
-    RCC_GCP_ILK_CONV : REAL;
-    tTimer1 : TON;
+    RCC_GCP_ILK_CONV : REAL; // Interlock setpoint converted from Torr-scaled REAL to Torr
+    tTimer1 : TON;           // State / cycle timer
+
+    // Diagnostics: one structured log event per state transition through the shared logger
+    fbLogger : FB_LogMessage := (eSubsystem := E_Subsystem.SDS); // Project-wide logger (LCLS General)
+    ePrevState : INT;        // State reported on the previous scan (0 = IDLE at startup)
+    bInitialized : BOOL;     // FALSE until the initial state has been reported
+    sStateText : T_MaxString; // Text of the current state, used for the log event and the readback
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -81,7 +105,6 @@ END_IF
         END_IF
 
     E_RCC_STATES.IDLE: // -1
-        sLogMessage := 'IDLE';
         bRunning := FALSE;
         IF bStartCycle THEN
             tTimer1(IN:=FALSE); // RESTART TIMER
@@ -90,7 +113,6 @@ END_IF
         END_IF
 
     E_RCC_STATES.INIT: // 0
-        sLogMessage := 'WAITING FOR CYCLE TO START';
         stRCC_VRC_01.pv_xOPN_SW := FALSE;
         stRCC_VRC_02.pv_xOPN_SW := FALSE;
         stRCC_VRC_03.pv_xOPN_SW := FALSE;
@@ -108,7 +130,6 @@ END_IF
         END_IF
 
     E_RCC_STATES.OPEN_VRC_02_FOR_T1: // OPEN 1
-        sLogMessage := 'OPEN VAVLE 2 FOR T1 SECONDS';
         tTimer1(IN:=TRUE, PT:=T1);
         stRCC_VRC_02.pv_xOPN_SW := TRUE;
 
@@ -119,7 +140,6 @@ END_IF
 
      E_RCC_STATES.DRAIN:	// DRAIN_1 2
         // THIS MIGHT CAUSE THE RCC TO STALL IF THIS CONDITION IS NEVER MET
-        sLogMessage := 'DRAINING';
         IF (NOT stRCC_GCP_01.xPRESS_OK) THEN
             eCurrentState := E_RCC_STATES.ERROR;
             bError := TRUE;
@@ -133,7 +153,6 @@ END_IF
 
     E_RCC_STATES.DRAIN_CHECK:	// CHECK IF WE ARE DON DRAINING 3
         tTimer1(IN:=TRUE, PT:=T2);
-        sLogMessage := 'OPEN VALVE 3 FOR T2 SECONDS';
 
         IF tTimer1.Q THEN
             eCurrentState := E_RCC_STATES.OPEN_VRC_01_FOR_T3;
@@ -144,7 +163,6 @@ END_IF
         END_IF
 
      E_RCC_STATES.OPEN_VRC_01_FOR_T3: // OPEN VRC_01 for T3 4
-         sLogMessage := 'OPEN VALVE 1 FOR T3 SECONDS';
         tTimer1(IN:=TRUE, PT:=T3);
         stRCC_VRC_01.pv_xOPN_SW := TRUE;
         IF tTimer1.Q THEN
@@ -153,11 +171,9 @@ END_IF
         END_IF
 
      E_RCC_STATES.OPEN_VRC_04_FOR_T4: // OPEN VRC_04 for T4 5
-         sLogMessage := 'OPEN VALVE 4 FOR T4 SECONDS';
         tTimer1(IN:=TRUE, PT:=T4);
         stRCC_VRC_04.pv_xOPN_SW := TRUE;
         IF tTimer1.Q THEN
-            sLogMessage := 'CLOSING VALVE 1&4, RESTARTING CYCLE';
             eCurrentState := E_RCC_STATES.IDLE;
             stRCC_VRC_01.pv_xOPN_SW := FALSE;
             stRCC_VRC_04.pv_xOPN_SW := FALSE;
@@ -166,7 +182,53 @@ END_IF
 
 
 END_CASE
+
+// Report the new state through the shared logger; one event per transition.
+ACT_Logger();
 ]]></ST>
     </Implementation>
+    <Action Name="ACT_Logger" Id="{d68d662f-af17-4772-af64-9411d46be767}">
+      <Implementation>
+        <ST><![CDATA[(* Emit one structured log event per state transition through the shared logger and
+   refresh the EPICS readback. Keying off the transition rather than off the state is
+   what keeps the log free of the repeated per-scan messages the old ad-hoc writes
+   produced while a state was active. *)
+IF (eCurrentState <> ePrevState) OR NOT bInitialized THEN
+    CASE eCurrentState OF
+        E_RCC_STATES.ERROR:
+            sStateText := 'RCC ERROR: CRIX-RCC-GCP-01 pressure reading is not OK';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Critical);
+        E_RCC_STATES.IDLE:
+            sStateText := 'RCC idle';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Info);
+        E_RCC_STATES.INIT:
+            sStateText := 'RCC waiting for the cycle interval to elapse';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Info);
+        E_RCC_STATES.OPEN_VRC_02_FOR_T1:
+            sStateText := 'RCC opening valve 2 for T1';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Verbose);
+        E_RCC_STATES.DRAIN:
+            sStateText := 'RCC draining: waiting for the valve 3 interlock';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Verbose);
+        E_RCC_STATES.DRAIN_CHECK:
+            sStateText := 'RCC draining through valve 3 for T2';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Verbose);
+        E_RCC_STATES.OPEN_VRC_01_FOR_T3:
+            sStateText := 'RCC opening valve 1 for T3';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Verbose);
+        E_RCC_STATES.OPEN_VRC_04_FOR_T4:
+            sStateText := 'RCC opening valve 4 for T4';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Verbose);
+        ELSE
+            sStateText := 'RCC in an unknown state';
+            fbLogger(sMsg := sStateText, eSevr := TcEventSeverity.Warning);
+    END_CASE
+
+    sLogMessage := sStateText;
+    ePrevState := eCurrentState;
+    bInitialized := TRUE;
+END_IF]]></ST>
+      </Implementation>
+    </Action>
   </POU>
 </TcPlcObject>
