@@ -1,27 +1,71 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4020.12">
   <DUT Name="ST_ALI" Id="{0b7a7a1a-1335-4a3d-a5dc-8467cfe96304}">
-    <Declaration><![CDATA[TYPE ST_ALI EXTENDS ST_ALIIO:
+    <Declaration><![CDATA[(*
+    ST_ALI - Aerodynamic Lens Injector (ALI) device interface struct.
+
+    Purpose:
+        Single interface struct for one ALI device. It extends the ALI I/O struct
+        ST_ALIIO (EP3174 analog pressure inputs, EP2338 digital I/O and the EP4374
+        pressure-control channels) with the state that FB_ALI owns at run time: the
+        three manipulator axes, the three vacuum gauge supervisors and the butterfly
+        pressure-control valve. The struct is the only data path between the ALI
+        device block and its consumers (EPICS/pytmc, HMI, interlocks), which is why
+        every member carries its meaning and unit below.
+
+    Usage:
+        VAR
+            fbALI : FB_ALI;
+            stALI : ST_ALI;
+        END_VAR
+
+        fbALI(iq_Injector := stALI);
+
+        Instantiate one ST_ALI per ALI device and call FB_ALI with it every cycle:
+        FB_ALI feeds the gauges from the EP3174 channels, runs the gauge supervisors,
+        the three manipulator axes and the pressure controller, and publishes the
+        resulting state through the pytmc pragmas declared in the member structs.
+        ST_ALI must not be used standalone - without FB_ALI the gauge and axis
+        members hold no live data.
+
+    Objectives:
+        - Provide one stable, self-documenting view of the ALI device state.
+        - State the physical meaning, source and unit of every member at the
+          declaration site, so the interface is usable without reading FB_ALI.
+
+    History:
+        2016-08-08  A. Wallace    originating ALI manipulator, gauge and prop-valve logic
+        2025-05-29  J. Zamudio    struct carried into the current project layout
+        2026-11-30  Scirix agent  added this header comment and a meaning/unit comment
+                                  on every member (task #655)
+*)
+TYPE ST_ALI EXTENDS ST_ALIIO:
 STRUCT
-    (* Aerodynamic Lens Injector *)
+    (* Manipulator: the three translation stages that position the aerodynamic lens.
+       All positions and velocities are in millimetres (ST_ManipAxis.lrVelocity is in
+       mm/s); each axis carries its own controls, status word, soft/hard limits and
+       AXIS_REF, and is run by one FB_ManipAxis. *)
+    axisX	:	ST_ManipAxis;	(* horizontal manipulator axis, mm *)
+    axisY	:	ST_ManipAxis;	(* vertical manipulator axis, mm *)
+    axisZ	:	ST_ManipAxis;	(* longitudinal (beam-direction) manipulator axis, mm *)
 
-    (* Manipulator *)
-    axisX	:	ST_ManipAxis;
-    axisY	:	ST_ManipAxis;
-    axisZ	:	ST_ManipAxis;
+    (* Vacuum gauge supervisors. FB_ALI feeds each one from a single EP3174 analog
+       channel and runs a gauge conversion/supervisor block on it. Pressures are in
+       Torr throughout: ST_VG.rPRESS is the converted reading in Torr and
+       ST_VG.rFULL_SCALE is the sensor-head full scale in Torr. The leading tag is
+       the historical MKS controller number of the sensor. *)
+    stNozzleBoxVG	: ST_VG;	(* 925 - nozzle-box gauge, Torr, FS 760 (MKS 9XX head, FB_9XX), EP3174 Ch1 *)
+    stSkimmerVG	: ST_VG;	(* 925 - skimmer-chamber gauge, Torr, FS 760 (MKS 9XX head, FB_9XX), EP3174 Ch2; also the pressure readback for stPropVlv *)
+    stRelaxVG	: ST_VG := (rFULL_SCALE:=10);	(* 722 - relaxation-chamber gauge, Torr, FS 10 (Baratron head, FB_GCM), EP3174 Ch3 *)
 
-    (* Vacuum gauges *)
-    //925
-    stNozzleBoxVG	: ST_VG;
-    //925
-    stSkimmerVG	: ST_VG;
-    //722
-    stRelaxVG	: ST_VG := (rFULL_SCALE:=10);
-
-    (* Butterfly valve pressure controller *)
+    (* Butterfly throttle valve with MKS 253 pressure controller: drives the valve so
+       the skimmer-gauge pressure tracks the pressure setpoint. Valve position and
+       speed are in degrees (ST_PropValveMKS253.lrMaxSpeed is in deg/sec); the
+       enable and interlock flags of the struct are driven by FB_ALI. *)
     stPropVlv	:	ST_PropValveMKS253;
 
-    (* PropValve Pressure Controller *)
+    (* Reserved member for the MKS 253 PID pressure controller: not implemented and
+       not driven by FB_ALI, kept commented out so the intended layout stays visible. *)
     //stPressCtrl	:	ST_PressureController;
 
 
