@@ -154,6 +154,7 @@ fbViciSerial(stSerialComm := stViciSerial);]]></ST>
 
 afbViciDriver[viciIndex](
     i_xExecute:= TRUE,
+    i_xAcknowledge:= FALSE,
     i_tTimeOut:= t#10s,
     i_stControl:= stSelector.astViciVlvCtrl[viciIndex],
     iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
@@ -163,8 +164,9 @@ afbViciDriver[viciIndex](
 IF 	afbViciDriver[viciIndex].q_xDone OR
     afbViciDriver[viciIndex].q_xError OR
     afbViciDriver[viciIndex].q_xTimeout THEN
-    (* reset function for next time *)
+    (* acknowledge the latched result and drop execute for the next cycle *)
     afbViciDriver[viciIndex](i_xExecute:=FALSE,
+        i_xAcknowledge:=TRUE,
         iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
         iq_stSerialTXBuffer:= stViciSerial.TxBuffer);
 

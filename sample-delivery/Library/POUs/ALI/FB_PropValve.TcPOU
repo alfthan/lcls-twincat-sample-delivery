@@ -121,6 +121,9 @@ fbPID(i_lrSetpoint := REAL_TO_LREAL(stPropValve.i_rPressSP),
 mcPower(Axis:=stPropValve.stAxis);
 mcReset(Axis:=stPropValve.stAxis);
 mcJog(Axis:=stPropValve.stAxis, Mode:=E_JogMode.MC_JOGMODE_CONTINOUS);
+(* Acknowledge clears the latched smooth-mover Done/Error result: re-enabling the valve
+(rtReset, a rising xEnable) is the operator's acknowledgement *)
+mcSmoothMover.Acknowledge := rtReset.Q;
 mcSmoothMover(Axis:=stPropValve.stAxis,
         Velocity:=stPropValve.lrMaxSpeed);
 

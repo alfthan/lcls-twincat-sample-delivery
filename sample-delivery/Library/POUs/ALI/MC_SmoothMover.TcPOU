@@ -10,6 +10,7 @@ VAR_INPUT
     ReqAbsPos : LREAL; //A
     Enable	:	BOOL; //While true the block will accept new positions and attempt to move to them if they are different
     Execute	:	BOOL; //Will retry a move if the target position is the same
+    Acknowledge	:	BOOL; //While true the latched Done and Error results are cleared
 END_VAR
 VAR_OUTPUT
     Done	:	BOOL;
@@ -22,6 +23,8 @@ VAR
     imcBlockIndex: INT;
     ReqAbsPosPrevious	: LREAL;
     rtExecute: R_TRIG;
+    xDoneLatched	:	BOOL; //Latched completion result, cleared by Acknowledge or a new command
+    xErrorLatched	:	BOOL; //Latched error result, cleared by Acknowledge only
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -31,12 +34,25 @@ A. Wallace
 
 Enable means the block will always aquire new positions as they are updated. Execute
 can be used to retry a move.
+
+Done and Error are latched: once a move completes or fails the result is held for the
+caller until Acknowledge is asserted. Busy or Error changing state, or Execute falling,
+no longer clears Done. A newly accepted command clears Done because it supersedes the
+result of the previous move; Error is only cleared by Acknowledge.
 *)
 
 
 rtExecute(CLK:=Execute);
 
+(* Acknowledge clears the latched result of the previous command *)
+IF Acknowledge THEN
+    xDoneLatched := FALSE;
+    xErrorLatched := FALSE;
+END_IF
+
 IF ( (ReqAbsPos <> ReqAbsPosPrevious AND Enable) OR rtExecute.Q) THEN
+            (* A new command supersedes the completion of the previous move *)
+            xDoneLatched := FALSE;
             mcMoveAbsolute[imcBlockIndex].Execute := FALSE;
             imcBlockIndex := imcBlockIndex + 1;
             IF imcBlockIndex >2 THEN imcBlockIndex := 1; END_IF
@@ -54,10 +70,17 @@ FOR iI := 1 TO 2 DO
     mcMoveAbsolute[iI](Axis := Axis, Velocity:=Velocity, BufferMode:=MC_Aborting);
 END_FOR
 
-Error := mcMoveAbsolute[1].Error OR mcMoveAbsolute[2].Error;
-Done S= mcMoveAbsolute[1].Done OR mcMoveAbsolute[2].Done;
-Busy := mcMoveAbsolute[1].Busy OR mcMoveAbsolute[2].Busy;
-Done R= Busy OR Error;]]></ST>
+(* Latch the result of the move so the caller cannot miss it *)
+IF mcMoveAbsolute[1].Done OR mcMoveAbsolute[2].Done THEN
+    xDoneLatched := TRUE;
+END_IF
+IF mcMoveAbsolute[1].Error OR mcMoveAbsolute[2].Error THEN
+    xErrorLatched := TRUE;
+END_IF
+
+Error := xErrorLatched;
+Done := xDoneLatched;
+Busy := mcMoveAbsolute[1].Busy OR mcMoveAbsolute[2].Busy;]]></ST>
     </Implementation>
   </POU>
 </TcPlcObject>

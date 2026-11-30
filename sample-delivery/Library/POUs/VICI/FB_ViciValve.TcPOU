@@ -27,6 +27,7 @@ stViciVlvCtrl.iPortCount := iNumOfPorts;
 
 fbViciDriver(
     i_xExecute:= TRUE,
+    i_xAcknowledge:= FALSE,
     i_tTimeOut:= t#10s,
     i_stControl:= stViciVlvCtrl,
     iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
@@ -36,8 +37,9 @@ fbViciDriver(
 IF 	fbViciDriver.q_xDone OR
     fbViciDriver.q_xError OR
     fbViciDriver.q_xTimeout THEN
-    (* reset function for next time *)
+    (* acknowledge the latched result and drop execute for the next cycle *)
     fbViciDriver(i_xExecute:=FALSE,
+        i_xAcknowledge:=TRUE,
         iq_stSerialRXBuffer:= stViciSerial.RxBuffer,
         iq_stSerialTXBuffer:= stViciSerial.TxBuffer);
 

@@ -116,6 +116,9 @@ END_IF
 (* Run the mc blocks *)
 ActPower();
 mcReset(Axis:=iq_ManipAxis.stAxis);
+(* Acknowledge clears the latched smooth-mover Done/Error result: a re-enable or an
+operator reset (xReset) is the caller's acknowledgement *)
+mcSmoothMover.Acknowledge := rtEnable.Q OR iq_ManipAxis.xReset;
 mcSmoothMover(Axis:=iq_ManipAxis.stAxis,
     Velocity:=iq_ManipAxis.lrVelocity);
 mcHalt(Axis:=iq_ManipAxis.stAxis);

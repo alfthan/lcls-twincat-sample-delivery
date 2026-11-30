@@ -4,6 +4,7 @@
     <Declaration><![CDATA[FUNCTION_BLOCK FB_ViciDriver
 VAR_INPUT
     i_xExecute				: BOOL;					(* rising edge execute *)
+    i_xAcknowledge			: BOOL;					(* held TRUE clears the latched q_xDone/q_xError/q_xWarning/q_xTimeout result and returns the state machine to idle *)
     i_tTimeOut				: TIME := t#10s;  		(* Maximum wait time for reply *)
     i_stControl				: ST_ViciControl;
 END_VAR
@@ -38,7 +39,13 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[(* This function block performs serial transactions with a Vici *)
+      <ST><![CDATA[(* This function block performs serial transactions with a Vici
+
+The command runs on the rising edge of i_xExecute and the execute flag is dropped once
+the command completes or aborts. The result (q_xDone or q_xError/q_xWarning/q_xTimeout)
+is latched and held until the caller acknowledges it with i_xAcknowledge; dropping
+i_xExecute no longer clears the result, so a caller can never miss the outcome.
+*)
 
 (* rising edge trigger *)
 rtExecute(CLK:= i_xExecute);
@@ -129,20 +136,26 @@ CASE iStep OF
         END_IF
 
 
-    8000: (* done *)
+    8000: (* done - hold the result until the caller acknowledges it *)
         q_xDone := TRUE;
         IF q_sResult = '' THEN
             q_sResult := 'Success';
         END_IF
-        IF  i_xExecute = FALSE THEN
-            q_xDone:= FALSE;
+        IF i_xAcknowledge THEN
+            q_xDone := FALSE;
             iStep := 0;
         END_IF
 
-    9000:
+    9000: (* error/abort - hold the result until the caller acknowledges it *)
         _A_ClearStatus();
         q_xTimeout := FBViciTransaction.q_xTimeout;
         q_xError := TRUE;
+        IF i_xAcknowledge THEN
+            q_xError := FALSE;
+            q_xWarning := FALSE;
+            q_xTimeout := FALSE;
+            iStep := 0;
+        END_IF
 
 
 END_CASE
