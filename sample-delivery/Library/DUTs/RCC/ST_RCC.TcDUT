@@ -33,40 +33,86 @@ STRUCT
         autosave_pass0: VAL DESC
     '}
     T4 : REAL := 10;
-    {attribute 'pytmc' :=' pv: RUNCLEAN'}
+    {attribute 'pytmc' :='
+        pv: RUNCLEAN
+        io: io
+        field: DESC Run the RCC cleaning cycle
+        field: ZNAM OFF
+        field: ONAM ON
+    '}
     bRunClean : BOOL := TRUE;
 
-    {attribute 'pytmc' :=' pv: CLEAR_ERROR'}
+    {attribute 'pytmc' :='
+        pv: CLEAR_ERROR
+        io: io
+        field: DESC Clear the latched RCC error
+        field: ZNAM NO
+        field: ONAM CLEAR
+    '}
     bClearError : BOOL := FALSE;
-    {attribute 'pytmc' :=' pv: ERROR'}
+    {attribute 'pytmc' :='
+        pv: ERROR
+        io: i
+        field: DESC RCC error present
+        field: ZNAM OK
+        field: ONAM ERROR
+    '}
     bError : BOOL := FALSE;
-    {attribute 'pytmc' :=' pv: STOP_CYCLE'}
+    {attribute 'pytmc' :='
+        pv: STOP_CYCLE
+        io: io
+        field: DESC Stop the RCC cycle
+        field: ZNAM NO
+        field: ONAM STOP
+    '}
     bStop : BOOL := FALSE;
 
-    {attribute 'pytmc' :=' pv: START_CYCLE'}
+    {attribute 'pytmc' :='
+        pv: START_CYCLE
+        io: io
+        field: DESC Start the RCC cycle
+        field: ZNAM NO
+        field: ONAM START
+    '}
     bStartCycle : BOOL  := FALSE;
 
     {attribute 'pytmc' :='
         pv: ILK_Setpoint
+        io: io
         autosave_pass0: VAL DESC
+        field: DESC RCC interlock setpoint (0.01 Torr)
      '}
     RCC_GCP_01_INTERLOCK_SETPOINT : REAL := 10;
-    {attribute 'pytmc' :=' pv: OverrideMode '}
+    {attribute 'pytmc' :='
+        pv: OverrideMode
+        io: io
+        field: DESC Enable the RCC system override mode
+        field: ZNAM OFF
+        field: ONAM ON
+    '}
     xSystemOverrideMode_RCC : BOOL := FALSE;
 
     eCurrentState : INT := E_RCC_STATES.IDLE;
 
     {attribute 'pytmc' :='
         pv: RCC_RUNNING
-        io: o
+        io: i
+        field: DESC RCC cycle running
+        field: ZNAM FALSE
+        field: ONAM TRUE
     '}
     bRunning : BOOL := FALSE;
     {attribute 'pytmc' :='
         pv: RCC_TIMER
-        io: o
+        io: i
+        field: DESC RCC cycle timer readback
     '}
     tTimerReadBack : STRING := '';
-    {attribute 'pytmc' :=' pv: sLogMessage '}
+    {attribute 'pytmc' :='
+        pv: sLogMessage
+        io: i
+        field: DESC RCC state machine status message
+    '}
     sLogMessage : T_MaxString := '';
 
     RCC_VRC_01_OPEN_OK : BOOL;

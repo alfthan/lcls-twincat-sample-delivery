@@ -10,10 +10,12 @@ END_VAR
 VAR
     {attribute 'pytmc' := '
         pv: PropAir:01
+        io: io
      '}
     stPropAir1 : ST_Proportionair;
     {attribute 'pytmc' := '
         pv: PropAir:02
+        io: io
      '}
     stPropAir2 : ST_Proportionair;
 

@@ -8,11 +8,15 @@ STRUCT
     {attribute 'pytmc' := '
         pv: Open
         io: o
+        field: ZNAM CLOSE
+        field: ONAM OPEN
+        field: DESC Valve open command (TRUE = open)
      '}
     xSW : BOOL; //epics control
     {attribute 'pytmc' := '
         pv: CloseDO
         io: i
+        field: DESC Valve digital output state (TRUE = energized)
      '}
     qxDO AT %Q* : BOOL; //actual valve output
 
@@ -20,6 +24,7 @@ STRUCT
     {attribute 'pytmc' := '
         pv: OpenSW
         io: i
+        field: DESC Valve open position switch readback (TRUE = open)
      '}
     ixOPN AT %I*: BOOL;
 
@@ -27,12 +32,14 @@ STRUCT
     {attribute 'pytmc' := '
         pv: Ilk
         io: i
+        field: DESC Valve interlock permissive (TRUE = operation allowed)
      '}
     xILK :	BOOL; // permissive bit
 
     {attribute 'pytmc' := '
         pv: Name
         io: i
+        field: DESC Operator-facing valve name
     '}
     sName: STRING;
 

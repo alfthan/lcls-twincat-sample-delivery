@@ -9,12 +9,14 @@ END_VAR
 VAR
     {attribute 'pytmc' := '
         pv: IO
+        io: i
      '}
     stBaseIO : ST_M3DeviceBaseIO;
 
 
     {attribute 'pytmc' := '
         pv: Valve
+        io: io
      '}
     stValve : ARRAY [1..MANIFOLD_VALVES] OF ST_ManifoldValve;
     fbValve : ARRAY [1..MANIFOLD_VALVES] OF FB_ManiValve;

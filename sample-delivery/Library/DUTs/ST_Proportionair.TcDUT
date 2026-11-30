@@ -8,21 +8,25 @@ STRUCT
 {attribute 'pytmc' := '
         pv: Enable
         io: io
+        field: DESC Enable pressure regulation (TRUE = regulation active)
      '}
 xEnable	:	BOOL;
 {attribute 'pytmc' := '
         pv: Setpoint
         io: io
+        field: DESC Pressure setpoint for this channel (full-scale units)
      '}
 iSetpoint	:	INT;
 {attribute 'pytmc' := '
         pv: HighLimit
         io: io
+        field: DESC Upper clamp for the pressure setpoint
      '}
 iHiLimit	:	INT;
 {attribute 'pytmc' := '
         pv: LowLimit
         io: io
+        field: DESC Lower clamp for the pressure setpoint
      '}
 iLoLimit	:	INT;
 
@@ -31,6 +35,7 @@ xStable	: BOOL;//TTL signal from the proportionair controller that the pressure 
 {attribute 'pytmc' := '
         pv: Pressure
         io: i
+        field: DESC Measured pressure readback (full-scale units)
      '}
 iPressure : INT;
 

@@ -10,6 +10,7 @@ STRUCT
     {attribute 'pytmc' := '
         pv: SyncUnitOK
         io: i
+        field: DESC EtherCAT sync unit watchdog status (TRUE = IO cluster alive)
      '}
     i_SyncUnitWC	AT %I*	:	BOOL := TRUE;
 END_STRUCT
