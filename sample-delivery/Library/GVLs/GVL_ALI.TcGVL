@@ -1,0 +1,44 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_ALI" Id="{8ff11f1f-06e7-497f-b101-711607386684}">
+    <Declaration><![CDATA[(*
+    GVL_ALI - named constants for the ALI (aerodynamic lens injector) manipulator.
+
+    PURPOSE
+        Declares the software travel window of a manipulator axis once.
+        FB_ManipAxis clamps every commanded absolute position into this window
+        before handing it to MC_SmoothMover, and it used to clamp with the bare
+        literals -100 and 100. Every FB_ManipAxis instance therefore carried the
+        same baked-in travel window: it could not be configured per axis, it
+        could not be corrected in one place, and a miscalibrated or
+        shorter-stroke axis was protected by the wrong value.
+
+    SCOPE
+        K_ALI_AXIS_TRAVEL_MIN / K_ALI_AXIS_TRAVEL_MAX are the library defaults
+        for the ALI manipulator axes and the initial value of
+        ST_ManipAxis.lrSoftLimMin / lrSoftLimMax. The window is per axis: a
+        deployment whose axis has a different stroke overrides the two
+        ST_ManipAxis members on that axis (for example
+        iq_Injector.axisZ.lrSoftLimMin) instead of editing this declaration, so a
+        shorter axis never inherits another axis' window.
+
+    UNITS
+        Millimetres. ST_ManipAxis.rReqAbsPos and rActPos are in mm and
+        ST_ManipAxis.lrVelocity is in mm/s, so the window is expressed in the
+        same unit as the position that is commanded.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Created. The -100/100 clamp in the MoveEnabled state of FB_ManipAxis
+            is now declared once here, with a per-axis override in ST_ManipAxis
+            (audit finding #1414, ConventionViolation: never hard-code magic
+            numbers, declare named constants in a GVL).
+*)
+VAR_GLOBAL CONSTANT
+    (* Lowest software travel limit of an ALI manipulator axis, in mm. *)
+    K_ALI_AXIS_TRAVEL_MIN : LREAL := -100;
+    (* Highest software travel limit of an ALI manipulator axis, in mm. *)
+    K_ALI_AXIS_TRAVEL_MAX : LREAL := 100;
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

@@ -31,6 +31,12 @@ xReset	:	BOOL;
 (* Axis motor *)
 stAxis	:	AXIS_REF;
 lrVelocity	:	LREAL	:=1; //mm/s
+//Software travel window of this axis motor, in mm. FB_ManipAxis clamps every
+//commanded absolute position into it before the motion block sees it.
+//Defaulted to the ALI library limits in GVL_ALI; a deployment whose axis has
+//a different stroke sets these two members per axis instead.
+lrSoftLimMin	:	LREAL	:= GVL_ALI.K_ALI_AXIS_TRAVEL_MIN; //mm
+lrSoftLimMax	:	LREAL	:= GVL_ALI.K_ALI_AXIS_TRAVEL_MAX; //mm
 
 eState	:	E_AxisMotionState;
 
