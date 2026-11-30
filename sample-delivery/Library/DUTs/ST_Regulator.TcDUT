@@ -1,44 +1,96 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4018.5">
   <DUT Name="ST_Regulator" Id="{8c56d614-f1d1-42f6-8f81-d222b92246e9}">
-    <Declaration><![CDATA[TYPE ST_Regulator :
+    <Declaration><![CDATA[(*
+    ST_Regulator - interface struct of the sample-delivery motor-driven pressure
+    regulator.
+
+    Purpose: hold, in one place, everything that crosses the boundary of one
+    regulator: the NC axis that drives it and the velocity it moves at, the
+    opening it reports, the knob and manual control requests, and the inlet and
+    outlet pressure transducers with their setpoint.
+
+    Usage: the owner of a regulator declares one ST_Regulator and passes it to
+    FB_Regulator by reference through that block's iq_stRegulator VAR_IN_OUT -
+    the block has no interface struct of its own. The owner writes the command
+    members (xRegEnab, i_iPercSP, the manual jog members, wPressSP and the two
+    raw pressure readings) and reads the status members (wPercentageOpen,
+    wInPress, wOutPress, xPressSpWarn, xSeeking) back each scan. FB_Regulator
+    writes three members itself: wInPress and wOutPress from the raw inputs and
+    lrUpperLimPos from the high limit switch. No machine project in this
+    namespace declares an instance yet; whichever does must also bind the two
+    AT %I limit-switch placeholders with TcLinkTo.
+
+    Objectives: one struct per regulator, so a second regulator is one more
+    instance rather than another set of globals and the axis reference never
+    lives in a global; every member documented with its meaning and units, so
+    an integrator never has to guess whether wPercentageOpen is 0..100 or
+    0..1000, that full scale of the knob setpoint is 65535 rather than 100, or
+    what lrVelocity 360 is measured in.
+
+    Units: positions and velocity are in the NC engineering unit of
+    stRegulatorMotor (EGU) and EGU/s. This library does not fix that scale: the
+    defaults (velocity 360, upper limit 2887) are the legacy field values, and
+    FB_Regulator's own note says 6.5 turns to fully open while 2887/360 is 8
+    revolutions, so neither number is calibrated - confirm the axis scaling in
+    the NC configuration of the machine. Pressures are transmitter counts, not
+    engineering units: F_rPressure maps a raw signed reading to 0..3000 counts
+    and FB_Regulator limits that to 0..10000; there is no count-to-Torr or
+    count-to-bar conversion anywhere in this path.
+
+    Open points, so nobody reads more into this struct than is there:
+    - stDeadband, xManual, xPlus, xMinus, i_iMovePerc, wPressSP, wPressSpHi,
+      xPressSpWarn and xSeeking are carried for the interface but are neither
+      read nor written by FB_Regulator: its pressure-setpoint logic was removed
+      in library 2.5.3 and the manual-jog and deadband paths are not in the
+      current code.
+    - lrUpperLimPos is written by both sides: FB_Regulator overwrites it with
+      the legacy 2887 on every (re)init and then re-latches it from the high
+      limit switch, so a value the caller writes does not survive an init.
+    - The two limit switches are active low (FALSE means the switch is made),
+      which matches the fail-safe normally-closed convention; confirm the field
+      wiring before trusting that polarity.
+
+    History:
+    - 2014-10-16  Alex Wallace  - original regulator interface (see the
+      FB_Regulator header).
+    - 2025-05-29  Josue Zamudio - project restructure, struct unchanged.
+    - undated     (unknown)     - pressure-setpoint logic removed in 2.5.3.
+    - 2026-11-30  Scirix Agent  - header and per-member comments with meaning
+      and units, re-derived from FB_Regulator as it stands today; comment-only
+      change (audit finding #1404, task #596).
+*)
+TYPE ST_Regulator :
 STRUCT
 
-(* Regulator enable *)
-xRegEnab	:	BOOL;
+xRegEnab	:	BOOL;	// Enable request: rising edge re-initialises FB_Regulator (axis power-up, step 10); FALSE commands no motion; in the error state TRUE drives MC_Reset
 
-(* Regulator motor *)
-stRegulatorMotor	:	AXIS_REF;
-wPercentageOpen		:	WORD;
-lrVelocity	:	LREAL	:=360 ;
-lrUpperLimPos	:	LREAL	:= 2887; //init to 2887, legacy hardcoded value
+stRegulatorMotor	:	AXIS_REF;	// NC axis reference this regulator is driven through (powered, homed, moved, reset and run every scan); the axis scale is configured in the machine project
+wPercentageOpen		:	WORD;	// Measured opening: 0..100 = whole percent of full travel (ActPos/lrUpperLimPos*100, truncated); percent, not tenths and not 0..1000
+lrVelocity	:	LREAL	:=360 ;	// Velocity of every absolute move, in NC axis units per second (EGU/s); 360 is the legacy default, and FB_Regulator's own lrVelocity input is unused
+lrUpperLimPos	:	LREAL	:= 2887;	// Position at fully open in NC axis units (EGU): 100 % reference for wPercentageOpen and full scale for i_iPercSP; legacy 2887 default, re-latched from xRegHiLS
 
-(* Deadband controls *)
-stDeadband	:	ST_RegDeadbandControls;
+stDeadband	:	ST_RegDeadbandControls;	// Deadband regulation settings (iDeadband width in units ST_RegDeadbandControls does not state; iMaxSpeed in degrees per second); not read by FB_Regulator today
 
-(* Manual control *)
-xManual	:	BOOL;
-xPlus	:	BOOL;
-xMinus	:	BOOL;
-i_iMovePerc	:	INT;
+xManual	:	BOOL;	// Manual mode request: TRUE selects jog control through xPlus/xMinus/i_iMovePerc instead of the knob setpoint i_iPercSP; not read by FB_Regulator today
+xPlus	:	BOOL;	// Manual jog command in the opening direction while TRUE; only meaningful with xManual, not read by FB_Regulator today
+xMinus	:	BOOL;	// Manual jog command in the closing direction while TRUE; only meaningful with xManual, not read by FB_Regulator today
+i_iMovePerc	:	INT;	// Manual jog magnitude in percent of full travel (0..100 %); only meaningful with xManual, not read by FB_Regulator today
 
-(* Knob controls *)
-i_iPercSP : UINT;
+i_iPercSP : UINT;	// Knob opening setpoint as a raw 16-bit fraction of travel: 0..65535 = 0..100 %, so full open is 65535 and not 100; on change, target = i_iPercSP*lrUpperLimPos/65535
 
-(* Pressure transducer *)
-i_iRawInPress	: 	INT;
-wInPress 	:	WORD;
-i_iRawOutPress	: 	INT;
-wOutPress 	:	WORD;
+i_iRawInPress	: 	INT;	// Raw inlet pressure reading, signed ADC counts over the transmitter's bipolar span (-32768..32767); converted to counts by F_rPressure and published in wInPress
+wInPress 	:	WORD;	// Inlet pressure in transmitter counts: F_rPressure(raw) = raw*3000/32767, i.e. 0..3000, limited to 0..10000; no Torr/bar conversion, written by FB_Regulator every scan
+i_iRawOutPress	: 	INT;	// Raw outlet pressure reading, signed ADC counts over the transmitter's bipolar span (-32768..32767); converted to counts by F_rPressure and published in wOutPress
+wOutPress 	:	WORD;	// Outlet pressure in transmitter counts: F_rPressure(raw) = raw*3000/32767, i.e. 0..3000, limited to 0..10000; same scale as wInPress, written by FB_Regulator every scan
 
-(* Pressure setpoint *)
-wPressSP	:	WORD;
-wPressSpHi	:	WORD	:= 2000;
-xPressSpWarn	:	BOOL;
-xSeeking	:	BOOL;
+wPressSP	:	WORD;	// Pressure setpoint in transmitter counts (same 0..3000 scale as wInPress/wOutPress); not acted on by FB_Regulator, whose pressure-setpoint logic was removed in 2.5.3
+wPressSpHi	:	WORD	:= 2000;	// High pressure-setpoint threshold in transmitter counts (default 2000); intended upper bound of wPressSP, but nothing compares against it in the current code
+xPressSpWarn	:	BOOL;	// Pressure setpoint warning: TRUE while wPressSP is outside its allowed window (above wPressSpHi); carried for the interface, not driven by FB_Regulator today
+xSeeking	:	BOOL;	// Pressure loop status: TRUE while the regulator is still seeking wPressSP and FALSE once settled; carried for the interface, not driven by FB_Regulator today
 
-xRegHiLS	AT %I* :	BOOL;
-xRegLoLS	AT %I* :	BOOL;
+xRegHiLS	AT %I* :	BOOL;	// Fully-open limit switch (raw digital input, active low): FALSE = switch made, and FB_Regulator then latches lrUpperLimPos to the current position
+xRegLoLS	AT %I* :	BOOL;	// Fully-closed home limit switch (raw digital input, active low): FALSE = switch made, and FB_Regulator then homes the axis to position 0 once it stands still
 
 END_STRUCT
 END_TYPE
