@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <DUT Name="ST_RCC_PUMP_Interface" Id="{5f4a1d20-9c62-4f0b-9a7e-2b31c4d6e018}">
+    <Declaration><![CDATA[TYPE ST_RCC_PUMP_Interface :
+STRUCT
+    (* Complete command, status and timing surface of FB_RCC_PUMP.
+    Every terminal the pump sequence needs lives here, and the function
+    block exposes this struct as its one and only VAR_IN_OUT, so a caller
+    wires one reference instead of nine separate terminals. *)
+
+    // Valve states driven by the pump sequence
+    stRCC_VRC_01 : ST_VRC;   // low-vacuum valve 1 command/status
+    stRCC_VRC_02 : ST_VRC;   // low-vacuum valve 2 command/status
+    stRCC_VRC_03 : ST_VRC;   // low-vacuum valve 3 command/status
+
+    // Phase timings of the cycle
+    T1 : TIME;   // PRESSURE phase duration
+    T2 : TIME;   // VACUUM phase duration
+    T3 : TIME;   // VENT phase duration
+
+    // Commands
+    bStart : BOOL := FALSE;   // TRUE starts the cycle, cleared by the block when taken
+    bStop  : BOOL := FALSE;   // TRUE aborts the cycle and closes every valve
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

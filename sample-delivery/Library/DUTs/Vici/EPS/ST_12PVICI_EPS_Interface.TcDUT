@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <DUT Name="ST_12PVICI_EPS_Interface" Id="{9b7d2c44-1e58-4a83-b6f0-7c2e5a9d4311}">
+    <Declaration><![CDATA[TYPE ST_12PVICI_EPS_Interface :
+STRUCT
+    (* Complete command and status surface of FB_12PVICI_EPS, the 12-port
+    Vici valve with an EPS per port. The function block exposes this struct
+    as its one and only VAR_IN_OUT: address, per-port EPS state, sample
+    names and both lock status flags, so no caller reaches around it. *)
+
+    // Configuration
+    iAddress : INT;   // valve address on its serial bus
+
+    // Per-port EPS state, one entry per port of the 12-port valve
+    aPortEPS : ARRAY [1..12] OF E_VICI_PORT_EPS;
+
+    // Sample names published to EPICS
+    {attribute 'pytmc' := '
+        pv: SampleNames
+        io: io
+     '}
+    stSampleNames : ST_12ViciValveSampleNames;
+
+    // Status
+    bAllPortsLocked : BOOL;   // TRUE when every port reports its EPS locked
+    bExternalLock   : BOOL;   // TRUE when an external lock request is active
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>
