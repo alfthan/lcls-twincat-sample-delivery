@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.15">
+  <POU Name="FB_BoolSanitizer_TEST" Id="{7b2e0f1c-6a52-4e30-9b0f-2c7a1a4d9e42}" SpecialFunc="None">
+    <Declaration><![CDATA[(*
+    FB_BoolSanitizer_TEST - TcUnit suite for FB_BoolSanitizer.
+
+    PURPOSE
+        Exercises the sanitizer that every external boolean command (today the
+        four M3 shaker commands) has to pass through, so a regression in the
+        hold/validity behaviour is caught without hardware.
+
+    USAGE
+        Instantiated in PRG_TEST next to the other suites; TcUnit.RUN() picks
+        it up and calls it once per scan. Each test drives the block for the
+        cycles it needs and asserts on the outputs.
+
+    OBJECTIVES
+        - A trusted sample reaches the output unchanged and is reported valid.
+        - While the source is unusable the last trusted value is held and the
+          value is reported invalid, so a missing source cannot chatter the
+          command.
+        - An instance that has never seen a trusted sample keeps the command
+          de-energized (safe state) instead of following the raw input.
+        Each test replays deterministically from the same starting state, so it
+        can run on every cycle the suite is invoked.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Created with FB_BoolSanitizer for audit finding 231f1f06,
+            convention conv_4530b54b6234 and conv_3546ae07c78f.
+*)
+FUNCTION_BLOCK FB_BoolSanitizer_TEST EXTENDS FB_TestSuite
+VAR
+    fbSanitizer : FB_BoolSanitizer;   // instance that has already seen a trusted sample
+    fbFresh     : FB_BoolSanitizer;   // instance that has never seen a trusted sample
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[TestPassesTrustedValueThrough();
+TestHoldsLastTrustedValueWhileInputInvalid();
+TestDefaultsToSafeStateBeforeFirstTrustedSample();]]></ST>
+    </Implementation>
+    <Method Name="TestPassesTrustedValueThrough" Id="{c1d4a2b3-5e6f-4a71-8b90-3d2f6a7c8e11}">
+      <Declaration><![CDATA[METHOD TestPassesTrustedValueThrough : REFERENCE TO FB_Test
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestPassesTrustedValueThrough');
+
+(* A healthy source: value passes through, validity is TRUE. *)
+fbSanitizer(i_xRaw := TRUE, i_xInputOk := TRUE);
+AssertEquals_BOOL(Expected := TRUE,
+    Actual := fbSanitizer.q_xValue,
+    Message := 'TRUSTED TRUE COMMAND DID NOT REACH THE OUTPUT');
+AssertEquals_BOOL(Expected := TRUE,
+    Actual := fbSanitizer.q_xValid,
+    Message := 'TRUSTED INPUT NOT REPORTED VALID');
+
+(* Same for the de-energized command - no latching in either direction. *)
+fbSanitizer(i_xRaw := FALSE, i_xInputOk := TRUE);
+AssertEquals_BOOL(Expected := FALSE,
+    Actual := fbSanitizer.q_xValue,
+    Message := 'TRUSTED FALSE COMMAND DID NOT REACH THE OUTPUT');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestHoldsLastTrustedValueWhileInputInvalid" Id="{d2e5b3c4-6f70-4b82-9ca1-4e3a7b8d9f22}">
+      <Declaration><![CDATA[METHOD TestHoldsLastTrustedValueWhileInputInvalid : REFERENCE TO FB_Test
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestHoldsLastTrustedValueWhileInputInvalid');
+
+(* Seed a trusted TRUE command. *)
+fbSanitizer(i_xRaw := TRUE, i_xInputOk := TRUE);
+
+(* The source now goes unusable and its raw value drops to FALSE. *)
+fbSanitizer(i_xRaw := FALSE, i_xInputOk := FALSE);
+
+AssertEquals_BOOL(Expected := TRUE,
+    Actual := fbSanitizer.q_xValue,
+    Message := 'LAST TRUSTED VALUE NOT HELD WHILE INPUT INVALID');
+AssertEquals_BOOL(Expected := FALSE,
+    Actual := fbSanitizer.q_xValid,
+    Message := 'INVALID INPUT STILL REPORTED VALID');
+
+(* The held value is not sticky: a recovered source is followed again. *)
+fbSanitizer(i_xRaw := FALSE, i_xInputOk := TRUE);
+AssertEquals_BOOL(Expected := FALSE,
+    Actual := fbSanitizer.q_xValue,
+    Message := 'RECOVERED INPUT NOT FOLLOWED');
+AssertEquals_BOOL(Expected := TRUE,
+    Actual := fbSanitizer.q_xValid,
+    Message := 'RECOVERED INPUT NOT REPORTED VALID');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestDefaultsToSafeStateBeforeFirstTrustedSample" Id="{e3f6c4d5-7081-4c93-8db2-5f4b8c9e0a33}">
+      <Declaration><![CDATA[METHOD TestDefaultsToSafeStateBeforeFirstTrustedSample : REFERENCE TO FB_Test
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestDefaultsToSafeStateBeforeFirstTrustedSample');
+
+(* fbFresh has never seen a trusted sample: a raw TRUE must not energize. *)
+fbFresh(i_xRaw := TRUE, i_xInputOk := FALSE);
+
+AssertEquals_BOOL(Expected := FALSE,
+    Actual := fbFresh.q_xValue,
+    Message := 'OUTPUT ENERGIZED BEFORE ANY TRUSTED SAMPLE');
+AssertEquals_BOOL(Expected := FALSE,
+    Actual := fbFresh.q_xValid,
+    Message := 'UNTRUSTED INPUT REPORTED VALID');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

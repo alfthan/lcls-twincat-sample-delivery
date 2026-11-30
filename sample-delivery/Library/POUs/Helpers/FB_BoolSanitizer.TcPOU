@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <POU Name="FB_BoolSanitizer" Id="{0f0a0c8c-51f5-4b7c-9a6f-1d1a4bd4a3d1}" SpecialFunc="None">
+    <Declaration><![CDATA[(*
+    FB_BoolSanitizer - the sanitizing block for one external boolean command.
+
+    PURPOSE
+        Convention conv_4530b54b6234 forbids consuming a raw external value
+        (an EPICS link, an EtherCAT/fieldbus PDO) directly. This block owns
+        that path for a BOOL. The caller hands in the raw value together with
+        the health of the source that delivered it, and receives a sanitized
+        command plus a validity flag that is published alongside the value.
+
+    USAGE
+        {attribute 'pytmc' := '
+            pv: Shaker:01
+        '}
+        stShaker01 : ST_Shaker;
+        afbShakerSanitizer : ARRAY [1..4] OF FB_BoolSanitizer;
+
+        afbShakerSanitizer[1](
+            i_xRaw     := stShaker01.i_xEpics,      // raw value from EPICS
+            i_xInputOk := stBaseIO.i_SyncUnitWC,   // health of the source
+            q_xValue   => stShaker01.q_xPwrDO,     // sanitized command
+            q_xValid   => stShaker01.xCmdValid);   // validity for EPICS
+
+    OBJECTIVES
+        - A BOOL has no NaN/Inf and no out-of-range span (it is 0 or 1), so the
+          only way an external boolean can be untrustworthy is a source that is
+          not delivering: i_xInputOk = FALSE means "this sample cannot be used"
+          (link down, fieldbus cluster unhealthy, ADC/station not updating).
+        - While the input cannot be used the last trusted value is held, so one
+          missing or bad sample does not chatter the command.
+        - Before the first trusted sample the command is FALSE (de-energized):
+          a source that has never delivered a good sample must not be able to
+          energize hardware.
+        - q_xValid is exposed next to the value so signal health is observable
+          in EPICS instead of being silent.
+        - The block owns no hardware links and no state machine, so it is one
+          call per scan with one cycle of latency and is trivially testable.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Created for audit finding 231f1f06 (shaker EPICS command copied
+            straight to the coil in FB_SelectorM3), convention
+            conv_4530b54b6234.
+*)
+FUNCTION_BLOCK FB_BoolSanitizer
+VAR_INPUT
+    i_xRaw      : BOOL;             // raw value exactly as the external source delivered it
+    i_xInputOk  : BOOL := TRUE;     // TRUE while the source can be trusted; FALSE while it cannot
+END_VAR
+VAR_OUTPUT
+    q_xValue    : BOOL;             // sanitized command: last trusted value while the input cannot be used
+    q_xValid    : BOOL;             // TRUE when this scan's input was trusted
+END_VAR
+VAR
+    xLastTrusted    : BOOL;         // last value accepted from the external source
+    xHaveTrusted    : BOOL;         // TRUE once at least one trusted sample has been seen
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[(* Accept the sample only while its source is healthy - otherwise hold. *)
+IF i_xInputOk THEN
+    xLastTrusted := i_xRaw;
+    xHaveTrusted := TRUE;
+END_IF
+
+(* A held value is not a valid reading: report source health, not the hold. *)
+q_xValid := i_xInputOk AND xHaveTrusted;
+
+(* Before the first trusted sample the command stays de-energized. *)
+IF xHaveTrusted THEN
+    q_xValue := xLastTrusted;
+ELSE
+    q_xValue := FALSE;
+END_IF]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

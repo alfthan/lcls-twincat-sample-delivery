@@ -23,7 +23,13 @@ i_xSwitch	:	BOOL;
     pv: Ctrl
     io: o
  '}
-i_xEpics	:	BOOL;
+i_xEpics	:	BOOL;   // raw command from EPICS; never used directly - see FB_BoolSanitizer
+
+{attribute 'pytmc' := '
+    pv: CtrlValid
+    io: i
+ }
+xCmdValid	:	BOOL;   // sanitized command validity: FALSE while the last trusted command is being held
 
 END_STRUCT
 END_TYPE

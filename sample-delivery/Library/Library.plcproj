@@ -207,6 +207,9 @@
     <Compile Include="POUs\GasManifold\FB_ManiValve.TcPOU">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="POUs\Helpers\FB_BoolSanitizer.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="POUs\Helpers\FB_EcatDiag.TcPOU">
       <SubType>Code</SubType>
     </Compile>
@@ -271,6 +274,9 @@
       <SubType>Code</SubType>
     </Compile>
     <Compile Include="POUs\TEC\FB_TECTransaction.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="POUs\Tests\FB_BoolSanitizer_TEST.TcPOU">
       <SubType>Code</SubType>
     </Compile>
     <Compile Include="POUs\Tests\FB_RCC_TEST.TcPOU">
