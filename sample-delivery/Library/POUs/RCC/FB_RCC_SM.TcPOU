@@ -39,7 +39,28 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[RCC_GCP_ILK_CONV := RCC_GCP_01_INTERLOCK_SETPOINT * 1E2; // Convert to Torr
+      <ST><![CDATA[(*------------------------------------------------------------------------------
+    ENTRY GUARD: VAR_IN_OUT reference validation
+    The caller supplies stRCC_VRC_01..04 (valve interfaces) and stRCC_GCP_01
+    (gauge interface) by reference. They are dereferenced below and pv_xOPN_SW is
+    written through them, so an unbound reference would fault the PLC. Validate
+    every reference once at entry and, when any is invalid, latch bError, park the
+    state machine in ERROR and return before the first dereference. The fault stays
+    latched until the caller acknowledges with bClearError; once the references are
+    valid again the ERROR state de-energises all valves.
+------------------------------------------------------------------------------*)
+IF NOT __ISVALIDREF(stRCC_VRC_01)
+    OR NOT __ISVALIDREF(stRCC_VRC_02)
+    OR NOT __ISVALIDREF(stRCC_VRC_03)
+    OR NOT __ISVALIDREF(stRCC_VRC_04)
+    OR NOT __ISVALIDREF(stRCC_GCP_01) THEN
+    bError := TRUE;                      // Latch the reference fault
+    bRunning := FALSE;
+    eCurrentState := E_RCC_STATES.ERROR; // Safe state once the references are valid
+    RETURN;                              // Never dereference an invalid reference
+END_IF
+
+RCC_GCP_ILK_CONV := RCC_GCP_01_INTERLOCK_SETPOINT * 1E2; // Convert to Torr
 tTimerRBV := TIME_TO_STRING(tTimer1.ET);
 
 (* Valve can open only when CRIX-RCC-VRC-02 and 03 are closed*)

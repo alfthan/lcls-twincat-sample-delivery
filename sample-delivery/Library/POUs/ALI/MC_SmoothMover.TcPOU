@@ -34,6 +34,20 @@ can be used to retry a move.
 *)
 
 
+(*------------------------------------------------------------------------------
+    ENTRY GUARD: VAR_IN_OUT reference validation
+    Axis is a caller-supplied VAR_IN_OUT reference that is handed to the
+    MC_MoveAbsolute instances below, which dereference it. Validate it once at
+    entry, report Error and return before the first use so an unbound axis cannot
+    fault the motion layer.
+------------------------------------------------------------------------------*)
+IF NOT __ISVALIDREF(Axis) THEN
+    Done := FALSE;
+    Busy := FALSE;
+    Error := TRUE; // Latch the reference fault while Axis is invalid
+    RETURN;
+END_IF
+
 rtExecute(CLK:=Execute);
 
 IF ( (ReqAbsPos <> ReqAbsPosPrevious AND Enable) OR rtExecute.Q) THEN

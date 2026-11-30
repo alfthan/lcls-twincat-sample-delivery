@@ -8,6 +8,7 @@ END_VAR
 VAR_INPUT
 END_VAR
 VAR_OUTPUT
+    q_xError : BOOL; // Latched TRUE while iq_Injector is not a valid VAR_IN_OUT reference
 END_VAR
 VAR
     fb925ALINB1 : FB_9XX;
@@ -26,7 +27,21 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[//When the system is plugged in, WC goes to zero, so reset motion control and other stuff
+      <ST><![CDATA[(*------------------------------------------------------------------------------
+    ENTRY GUARD: VAR_IN_OUT reference validation
+    iq_Injector carries the complete injector interface (soft IO, vacuum gauges,
+    proportional valve and manipulator axes) and is dereferenced immediately
+    below, so an unbound reference would fault the PLC. Validate it once at entry;
+    while it is invalid latch q_xError and return before the first dereference.
+    q_xError clears when the reference is valid again, the known-safe condition.
+------------------------------------------------------------------------------*)
+IF NOT __ISVALIDREF(iq_Injector) THEN
+    q_xError := TRUE; // Latch the reference fault
+    RETURN;           // Never dereference an invalid reference
+END_IF
+q_xError := FALSE;    // Reference valid again: known-safe, clear the fault
+
+//When the system is plugged in, WC goes to zero, so reset motion control and other stuff
 ftHotPlug(CLK:=iq_Injector.i_SyncUnitWC);
 
 (* Soft IO *)

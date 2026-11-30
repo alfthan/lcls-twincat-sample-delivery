@@ -17,6 +17,7 @@ VAR_IN_OUT
 
 END_VAR
 VAR_OUTPUT
+    q_xError : BOOL; // Latched TRUE while a stRCC_VRC_0x VAR_IN_OUT reference is invalid
 END_VAR
 VAR
     iState 	: INT := E_RCC_PUMP_SM_STATES.IDLE;
@@ -25,7 +26,23 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[tTimer1(IN:=TRUE, PT:= tTime);
+      <ST><![CDATA[(*------------------------------------------------------------------------------
+    ENTRY GUARD: VAR_IN_OUT reference validation
+    stRCC_VRC_01..03 are caller-supplied VAR_IN_OUT references and pv_xOPN_SW is
+    written through them in every state, so an unbound reference would fault the
+    PLC. Validate them once at entry; when any is invalid latch q_xError, hold the
+    sequence in IDLE and return before the first dereference. q_xError clears on
+    the bStop acknowledge.
+------------------------------------------------------------------------------*)
+IF NOT __ISVALIDREF(stRCC_VRC_01)
+    OR NOT __ISVALIDREF(stRCC_VRC_02)
+    OR NOT __ISVALIDREF(stRCC_VRC_03) THEN
+    q_xError := TRUE;                    // Latch the reference fault
+    iState := E_RCC_PUMP_SM_STATES.IDLE; // Stay in the safe idle state
+    RETURN;                              // Never dereference an invalid reference
+END_IF
+
+tTimer1(IN:=TRUE, PT:= tTime);
 
 IF bStop THEN
     bStop := FALSE;
@@ -33,6 +50,7 @@ IF bStop THEN
     stRCC_VRC_02.pv_xOPN_SW := FALSE;
     stRCC_VRC_03.pv_xOPN_SW := FALSE;
     iState := E_RCC_PUMP_SM_STATES.IDLE;
+    q_xError := FALSE; // Acknowledge the latched invalid-reference fault
 END_IF
 
 CASE iState OF

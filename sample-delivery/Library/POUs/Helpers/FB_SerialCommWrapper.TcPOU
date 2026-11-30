@@ -5,7 +5,7 @@
 VAR_INPUT
 END_VAR
 VAR_OUTPUT
-
+    q_xError : BOOL; // Latched TRUE while stSerialComm is not a valid VAR_IN_OUT reference
 END_VAR
 VAR_IN_Out
     stSerialComm : ST_SerialComm;
@@ -15,7 +15,22 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[fbSerialLineControl(
+      <ST><![CDATA[(*------------------------------------------------------------------------------
+    ENTRY GUARD: VAR_IN_OUT reference validation
+    stSerialComm holds the EL6xxx serial process image handed in by the caller.
+    ADR() of its members is passed to SerialLineControl, which writes through
+    those pointers, so an unbound reference would hand an invalid pointer and size
+    to the vendor block and fault (or silently corrupt) the PLC. Validate it once
+    at entry; while it is invalid latch q_xError and return before the first
+    dereference. q_xError clears when the reference is valid again.
+------------------------------------------------------------------------------*)
+IF NOT __ISVALIDREF(stSerialComm) THEN
+    q_xError := TRUE; // Latch the reference fault
+    RETURN;           // No ADR() or dereference of an invalid reference
+END_IF
+q_xError := FALSE;    // Reference valid again: known-safe, clear the fault
+
+fbSerialLineControl(
     Mode:= SERIALLINEMODE_EL6_22B (*SERIALLINEMODE_KL6_22B_STANDARD*),
     pComIn:= ADR(stSerialComm.stComIn),
     pComOut:=ADR(stSerialComm.stComOut) ,
