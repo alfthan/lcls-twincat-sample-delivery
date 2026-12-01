@@ -1,9 +1,74 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <DUT Name="ST_SensirionFM" Id="{a6b8d86f-c2b0-4a79-92ac-31fbf668167c}">
-    <Declaration><![CDATA[TYPE ST_SensirionFM :
+    <Declaration><![CDATA[(*
+    Purpose : Interface structure of one Sensirion flow meter channel in the
+              sample-delivery library. It collects the complete interface of a
+              single meter: the control request sub-structure stCtrl, the status
+              feedback sub-structure stStat, and the flat members the generated
+              EPICS records bind to.
+
+    Usage   : Instantiated twice per M3 selector as astSelFM[1..2] in
+              FB_SelectorM3 (index 1 = low-flow/sample meter at sensor address
+              0, index 2 = high-flow/sheath meter at sensor address 1) and once
+              as astSelFM in FB_SenserionFlowMeter. Only those two function
+              blocks write this structure. Every scan they fill the request side
+                  stCtrl.xReset   := xFMReset;
+                  stCtrl.xCalMode := xFMModeReq;
+                  stCtrl.bAdr     := <sensor address>;
+              and hand stCtrl / stStat to FB_SensirionDriver as its i_stControl
+              and q_stStatus. When the driver signals done, error or timeout they
+              copy the feedback side back into the flat members
+                  rFlow      := stStat.rFlow;
+                  xFMOoR     := stStat.xOoR;
+                  xFlowValid := stStat.xFlowValid;
+                  eFMState   := stStat.iState;
+                  xFMModeRb  := stStat.xFMMode;
+              so the flat members mirror the two sub-structures and are not
+              independent data.
+
+    Objectives: - keep the command side (stCtrl) and the feedback side (stStat)
+                  apart, so a control request can neither be mistaken for a
+                  status readback nor overwrite one;
+                - one named interface per flow meter, shared by the selector
+                  function block, the deployment GVL and the EPICS records
+                  generated from the member pragmas.
+
+    Units   : rFlow is uL/min - the driver converts the raw sensor counts from
+              nL/min to uL/min and clamps them to the active calibration range.
+              The two sub-structures carry unscaled values instead: stStat holds
+              the 16 bit sensor words (uiSensorOutput unsigned, iFlowTicks two's
+              complement) as dimensionless counts, and stStat.iState is an
+              E_SensirionFMMode code, not a measured quantity. All remaining
+              members are BOOL, BYTE or enum and carry no engineering unit.
+
+    History : 2023-05-19 J. Zamudio - type added with the initial commit
+              (746deac), stCtrl and stStat undocumented.
+              2025-05-29 J. Zamudio - moved to Library/DUTs in the project
+              restructure (9b2fb2c), contents unchanged.
+              2026-12-01 Scirix Agent - added this header and the comments on
+              stCtrl and stStat (audit finding 1408); no member, type or pragma
+              changed.
+*)
+TYPE ST_SensirionFM :
 STRUCT
+// Control request side of the meter: what the caller asks the driver to do on
+// the next transaction. Written every scan by FB_SelectorM3 /
+// FB_SenserionFlowMeter (xReset from xFMReset, xCalMode from xFMModeReq, bAdr =
+// sensor address) and consumed by FB_SensirionDriver as its i_stControl. Holds
+// requests only - the measured feedback is in stStat.
     stCtrl	:	ST_SensirionFMControl;
+
+// Status feedback side of the meter: filled by FB_SensirionDriver as its
+// q_stStatus with the values read from the sensor. Holds the unscaled 16 bit
+// sensor output (uiSensorOutput unsigned, iFlowTicks two's complement, both
+// dimensionless counts), the converted flow (rFlow, uL/min), the range state
+// (iState, an E_SensirionFMMode code: 0 = OK, 1 = over range, 2 = under range,
+// 3 = flow invalid), the calibration mode readback (xFMMode) and the sensor
+// status byte (bStatus, its bits documented on the type itself). xOoR is never
+// written by the driver - the range result lives in iState - so xFMOoR, which
+// is copied from it, stays FALSE. abReply is unused: the driver keeps its own
+// receive buffer.
     stStat	:	ST_SensirionFMStatus;
 
     {attribute 'pytmc' := '
