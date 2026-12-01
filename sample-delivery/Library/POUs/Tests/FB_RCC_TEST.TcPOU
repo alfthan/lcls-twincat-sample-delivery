@@ -158,7 +158,18 @@ fbRCC(stRCC_GCP_01:=stRCC_GCP_01,
 
 // CHECK IF WE HAVE SEEN ALL THE STATES
 IF stRCC_CTL.eCurrentState = E_RCC_STATES.INIT THEN bSeenStateZero := TRUE; END_IF
-IF stRCC_CTL.eCurrentState = E_RCC_STATES.OPEN_VRC_02_FOR_T1 THEN bSeenStateOne := TRUE; END_IF
+IF stRCC_CTL.eCurrentState = E_RCC_STATES.OPEN_VRC_02_FOR_T1 THEN
+    bSeenStateOne := TRUE;
+    // Command interface: the state machine commands a valve through
+    // pv_xOPN_SW only; q_xOPN_DO is the field output that FB_VRC_NC_OPNLS
+    // derives from it every scan (audit finding #1261, task #707).
+    AssertEquals_BOOL(Expected:= TRUE,
+        Actual:= stRCC_VRC_02.pv_xOPN_SW,
+        Message:= 'FB_RCC_SM DID NOT COMMAND VRC_02 VIA pv_xOPN_SW');
+    AssertEquals_BOOL(Expected:= FALSE,
+        Actual:= stRCC_VRC_02.q_xOPN_DO,
+        Message:= 'FB_RCC_SM WROTE q_xOPN_DO INSTEAD OF pv_xOPN_SW');
+END_IF
 IF stRCC_CTL.eCurrentState = E_RCC_STATES.DRAIN THEN
     // Enable RCC_VRC_03_OPEN_OK SO WE CAN MOVE ONTO NEXT STATE
     (* Valve can open only when CRIX-RCC-GCP-01 reading < setpoint Torr and CRIX-RCC-VRC-01 and 04 are closed*)

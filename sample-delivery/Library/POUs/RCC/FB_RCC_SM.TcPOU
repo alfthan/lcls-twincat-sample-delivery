@@ -1,7 +1,60 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_RCC_SM" Id="{47a0acf2-060b-4e55-9edc-089d8f8e62bc}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_RCC_SM
+    <Declaration><![CDATA[(*
+    FB_RCC_SM - the RCC valve-cycle state machine of one skid: it opens and
+    closes that skid's four gate valves in the drain cycle.
+
+    PURPOSE
+        Sequences one RCC skid: wait TInterval, open VRC-02 for T1, drain
+        through VRC-03 once the gauge and the other valves permit it, hold
+        VRC-03 for T2, open VRC-01 for T3, open VRC-04 for T4, close VRC-01
+        and VRC-04, repeat. FB_RCC wraps this block for one skid - it converts
+        the ST_RCC times from REAL seconds into TIME - and PRG_RCC calls one
+        wrapper per RCC of a line.
+
+    USAGE
+        Call once per PLC cycle and, in the same program, before the
+        FB_VRC_NC_OPNLS blocks of the same four valves. stRCC_VRC_01..04 are
+        that skid's valve structs (FB_VRC_NC_OPNLS.iq_stValve, handed in by
+        reference) and stRCC_GCP_01 is the sanitized gauge readback.
+
+    COMMAND INTERFACE - READ THIS BEFORE CHANGING A STATE
+        This block commands a valve through stRCC_VRC_0n.pv_xOPN_SW only, the
+        soft open request. It never assigns stRCC_VRC_0n.q_xOPN_DO and must
+        not: q_xOPN_DO is the field output, and FB_VRC_NC_OPNLS derives it on
+        every scan as
+            q_xOPN_DO := (pv_xOPN_SW AND xOPN_OK) OR (tonOvrd.Q AND i_xOverrideMode)
+        A q_xOPN_DO written here would therefore be overwritten by the valve
+        block in the same scan, the valve would never be commanded open and
+        the cycle would sit in DRAIN for ever. This block only READS
+        q_xOPN_DO, as "that valve is being commanded open" in the
+        RCC_VRC_0n_OPEN_OK conditions below; with PRG_RCC's call order that
+        read sees the value the previous scan produced.
+        The valve block can also clear pv_xOPN_SW on the next scan - it drops
+        the request while that valve's external permit i_xExtILK_OK is FALSE
+        - so a step whose permit is not satisfied is timed out by tTimer1
+        while the valve stays put, instead of being blocked here.
+
+    OBJECTIVES
+        - One action per state: each state issues the open/close requests its
+          step needs and transitions on a timer or on a documented permit.
+        - Expose the cycle for EPICS through ST_RCC: eCurrentState,
+          sLogMessage, bRunning, tTimerRBV and bError.
+        - RCC_VRC_0n_OPEN_OK are this block's own permit formulas, kept for
+          its DRAIN branches. The machines of this line evaluate the valve
+          permits at the call site (F_RCC_ILK in PRG_RCC) and do not read
+          these back, so no valve is wired to them.
+
+    HISTORY
+        2026-12-01 / Scirix Agent
+            Added this header and stated the command interface - pv_xOPN_SW is
+            written, q_xOPN_DO is read only - after an audit compared this
+            block with a stale, uncompiled copy under POUs/ that still
+            assigned q_xOPN_DO; that copy is removed. Documentation only, no
+            behaviour change (audit finding #1261, task #707).
+*)
+FUNCTION_BLOCK FB_RCC_SM
 VAR_IN_OUT
     stRCC_VRC_01 : ST_VRC;
     stRCC_VRC_02 : ST_VRC;
@@ -42,6 +95,10 @@ END_VAR
       <ST><![CDATA[RCC_GCP_ILK_CONV := RCC_GCP_01_INTERLOCK_SETPOINT * 1E2; // Convert to Torr
 tTimerRBV := TIME_TO_STRING(tTimer1.ET);
 
+(* Permit formulas of this skid, evaluated from the four valve status structs.
+   "Closed" means the closed limit switch is made and no open command is
+   outstanding; q_xOPN_DO is read here, never written - see COMMAND
+   INTERFACE in this block's header. *)
 (* Valve can open only when CRIX-RCC-VRC-02 and 03 are closed*)
 RCC_VRC_01_OPEN_OK := ( stRCC_VRC_02.i_xClsLS AND NOT stRCC_VRC_02.q_xOPN_DO ) AND
                                     ( stRCC_VRC_03.i_xClsLS AND NOT stRCC_VRC_03.q_xOPN_DO ) ;
@@ -61,6 +118,8 @@ RCC_VRC_04_OPEN_OK := ( stRCC_VRC_02.i_xClsLS AND NOT stRCC_VRC_02.q_xOPN_DO ) A
                                       ( stRCC_VRC_03.i_xClsLS AND NOT stRCC_VRC_03.q_xOPN_DO ) ;
 
 
+(* The cycle. Every valve request below is pv_xOPN_SW; q_xOPN_DO is never
+   assigned in this block - see COMMAND INTERFACE in the header. *)
 IF bStop THEN
     eCurrentState:= E_RCC_STATES.INIT;
     bStartCycle := FALSE;
