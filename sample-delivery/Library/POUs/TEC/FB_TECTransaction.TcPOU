@@ -30,7 +30,8 @@ VAR
     fbSendString			: SendString;
     fbReceiveString			: ReceiveString;
     sReceivedString			: STRING;
-    tonTimeout				: TON;
+    tonTimeout				: TON;						(* Bounds the step 30 wait for the device reply *)
+    tonSendTimeout			: TON;						(* Bounds the step 20 wait for the TX buffer to accept the string *)
     sSendString: STRING;
     iStringTx: INT := 1;
     iStringRx: INT := 1;
@@ -63,6 +64,12 @@ IF rtExecute.Q THEN
     q_sLastReceivedString[iStringRx]:= '';
     iStep := 10;
 END_IF
+
+(* Transmit watchdog (convention conv_158f59a2176f): the step 20 wait for the TX buffer to
+   accept the string is bounded. Timing only runs while step 20 is actually waiting, and it
+   restarts from zero on every new transaction because the sequence leaves step 20 - and so
+   drops IN - as soon as the string is accepted, faults or times out. *)
+tonSendTimeout(IN:= (iStep = 20) AND fbSendString.Busy, PT:= i_tTimeOut);
 
 CASE iStep OF
     0:
@@ -114,6 +121,16 @@ CASE iStep OF
     20: (* Finish sending the String *)
         IF fbSendString.Busy THEN
             fbSendString( SendString:= sSendString, TXbuffer:= iq_stSerialTXBuffer );
+            (* Bounded transmit wait (convention conv_158f59a2176f): if the TX buffer never
+               accepts the string - device unplugged, serial line dead, downstream block
+               faulted - retrying fbSendString forever would leave the caller believing a
+               transaction is still in progress. On expiry, latch the timeout fault with an
+               explicit message and leave the wait by advancing to the fault step 9000. *)
+            IF tonSendTimeout.Q THEN
+                q_sResult := 'In step 20 the TX buffer did not accept the string: timeout';
+                q_xTimeout := TRUE;
+                iStep := 9000;
+            END_IF
         ELSIF fbSendString.Error <> 0 THEN
             q_sResult := CONCAT('In step 20 fbSendString resulted in error: ', INT_TO_STRING(fbSendString.Error));
             iStep := 9000;

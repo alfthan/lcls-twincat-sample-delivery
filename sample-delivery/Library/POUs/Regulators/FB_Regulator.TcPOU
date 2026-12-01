@@ -5,6 +5,7 @@
 VAR_INPUT
     iI: INT;
     lrVelocity	:	LREAL := 360;
+    i_tPowerTimeout	:	TIME := T#30S;	(* Maximum time step 10 waits for MC_Power.Status before latching a fault *)
 END_VAR
 VAR_OUTPUT
 q_asResult: ARRAY [1..20] OF STRING;
@@ -39,6 +40,8 @@ mcHalt	:	MC_Halt;
     imcBlockIndexPrev : INT;
 
     rtEnable : R_TRIG;
+
+    tonPowerTimeout	:	TON;	(* Bounds the step 10 wait for MC_Power.Status *)
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -73,6 +76,11 @@ ELSIF xInitComplete THEN
     iStep := 3000;
 END_IF
 
+(* Drive-power watchdog (convention conv_158f59a2176f): the step 10 wait for MC_Power.Status
+   is bounded. Timing only runs while step 10 is waiting for the drive to report Status - it
+   restarts on every new enable edge and is reset whenever the sequence leaves step 10 - so a
+   drive that never powers cannot leave the sequence waiting forever. *)
+tonPowerTimeout(IN:= (iStep = 10) AND (NOT mcPower.Status), PT:= i_tPowerTimeout);
 
 CASE iStep OF
     0: iStep := 10;
@@ -90,6 +98,15 @@ CASE iStep OF
         iStep := 9000;
         q_xError	:=	TRUE;
         q_asResult[indexResult] := CONCAT('Initilizing regulator motor in step 10 failed with error code: ', UDINT_TO_STRING(mcPower.ErrorID));
+        indexResult := indexResult +1;
+    ELSIF tonPowerTimeout.Q THEN
+        (* Bounded drive-power wait (convention conv_158f59a2176f): the drive did not report
+           Status within i_tPowerTimeout, so count the request as failed instead of waiting
+           forever. The fault is latched in q_xError and only cleared through step 9000
+           (MC_Reset), and an explicit message records the cause. *)
+        q_xError	:=	TRUE;
+        iStep := 9000;
+        q_asResult[indexResult] := 'Motor init in step 10 timed out: MC_Power.Status never TRUE';
         indexResult := indexResult +1;
     END_IF
 
