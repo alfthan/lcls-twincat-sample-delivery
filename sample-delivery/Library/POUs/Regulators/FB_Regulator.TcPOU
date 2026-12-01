@@ -64,6 +64,13 @@ IF NOT xMoveOK THEN
     (* add motor error here *)
 END_IF
 
+(* Fail-safe drive enable (convention conv_65aba2c165c0): MC_Power.Enable is a level
+   input, so it is re-applied every scan from the enable condition instead of being
+   latched TRUE by a step. The drive is therefore de-energized on the first scan
+   (xRegEnab defaults FALSE), whenever the regulator is not enabled, and while a
+   fault is latched (q_xError), and is only powered after an explicit enable. *)
+mcPower.Enable := xMoveOK AND (NOT q_xError);
+
 IF q_xError THEN
     iStep := 9000;
 ELSIF rtEnable.Q THEN
@@ -77,8 +84,8 @@ END_IF
 CASE iStep OF
     0: iStep := 10;
     10:
-    (* Start by initializing the motor axis *)
-    mcPower.Enable := TRUE;
+    (* Start by initializing the motor axis. The drive enable itself is applied above,
+       gated on xMoveOK and q_xError; this step only waits for MC_Power.Status. *)
     iq_stRegulator.lrUpperLimPos := 2887;
     IF mcPower.Status THEN
         xInitComplete := TRUE;

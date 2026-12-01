@@ -38,6 +38,15 @@ END_IF
 CASE iState OF
     E_RCC_PUMP_SM_STATES.IDLE: // IDlE
 
+    // Fail-safe valve commands: iState is initialised to IDLE, so this branch also
+    // runs on the first scan and on every scan while no cycle is commanded. Drive
+    // all three valve outputs to their de-energized (closed / vented) state here, so
+    // a PLC restart, or a block that was never started, cannot leave a valve
+    // commanded open from an earlier cycle. (convention conv_65aba2c165c0)
+    stRCC_VRC_01.pv_xOPN_SW := FALSE;
+    stRCC_VRC_02.pv_xOPN_SW := FALSE;
+    stRCC_VRC_03.pv_xOPN_SW := FALSE;
+
     IF bStart THEN
         iState := E_RCC_PUMP_SM_STATES.PRESSURE;
         bStart := FALSE;
