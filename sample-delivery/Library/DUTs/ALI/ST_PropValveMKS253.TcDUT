@@ -20,12 +20,14 @@ STRUCT
     ePVCtrlState : HMI_PropValveCtrlState;
     //NC Axis Ref
     stAxis	:	AXIS_REF;
-    //Physical limit switches
+    //Physical limit switches, wired NORMALLY CLOSED (NC) / fail-safe
+    //Open LS raw input: TRUE = valve not at the open end, clear to move open
     i_HLS	AT %I*	:	BOOL; //Open
+    //Closed LS raw input: TRUE = valve not at the closed end, clear to move closed
     i_LLS	AT %I*	:	BOOL; // Closed
-    //Open EPICS LS
+    //Open EPICS LS indicator: TRUE = open limit reached (inverted from NC input)
     xHLS	:	BOOL;
-    //Close EPICS LS
+    //Close EPICS LS indicator: TRUE = closed limit reached (inverted from NC input)
     xLLS	:	BOOL;
     //Top speed for the valve
     lrMaxSpeed	:	LREAL := 100; //deg/sec

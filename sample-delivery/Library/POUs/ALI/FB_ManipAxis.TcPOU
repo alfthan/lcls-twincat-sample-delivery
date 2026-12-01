@@ -39,9 +39,16 @@ END_VAR
     <Implementation>
       <ST><![CDATA[(* Manipulator Axis Function Block
 Alex Wallace, 2016-8-8
+2026-12-01: document the fail-safe NC limit-switch inputs and the display-only
+            inversion to the EPICS limit indicators.
 
 This block works by jumping between two absolute move blocks and buffering
 the motion between them.
+
+The raw high/low limit switches (xHiLS/xLoLS) are wired NORMALLY CLOSED (NC)
+and are passed straight through to the direction enables of ActPower, so a
+tripped switch, a broken wire or an unpowered switch blocks motion in that
+direction.
 *)
 
 
@@ -123,7 +130,13 @@ mcHalt(Axis:=iq_ManipAxis.stAxis);
 iq_ManipAxis.xDmov := mcHalt.Done OR mcSmoothMover.Done;
 iq_ManipAxis.xMovn := mcHalt.Busy OR mcSmoothMover.Busy;
 
-//For display, this logic is not for safety
+(* Limit switches (wiring documented in ST_ManipAxis)
+The raw xHiLS/xLoLS inputs are wired normally closed (NC) and are fail-safe:
+TRUE = not at limit (clear to move), FALSE = at limit, broken wire or
+unpowered switch. They are consumed as direction permits in ActPower
+(MC_Power.Enable_Positive / Enable_Negative) and are inverted only here, to
+drive the EPICS 'limit reached' indicators. This inversion is for display
+only - the protective behaviour is the direction enable, not this logic. *)
 iq_ManipAxis.xHLS := NOT iq_ManipAxis.xHiLS;
 iq_ManipAxis.xLLS := NOT iq_ManipAxis.xLoLS;]]></ST>
     </Implementation>

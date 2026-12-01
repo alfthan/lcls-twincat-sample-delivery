@@ -42,7 +42,10 @@ stPropValve.xEnable R= NOT xInterlock;
 
 rtReset(CLK:=stPropValve.xEnable);
 
-(* The low limit switch was flakey, I added the filters *)
+(* Limit switches are wired normally closed (NC) / fail-safe: the filtered raw
+inputs are TRUE when the valve is NOT at that end of travel, so a tripped
+switch, a broken wire or an unpowered switch disables that direction.
+The low limit switch was flakey, I added the filters. *)
 tofLLSFilter(IN:=stPropValve.i_LLS);
 tofHLSFilter(IN:=stPropValve.i_HLS);
 mcPower.Enable_Positive := tofHLSFilter.Q;
@@ -129,7 +132,8 @@ AnyError := mcJog.Error OR mcPower.Error OR fbPID.q_Error OR mcSmoothMover.Error
 (* EPICS display of perc open *)
 stPropValve.q_iPercOpen := LREAL_TO_INT(100*stPropValve.stAxis.NcToPlc.ActPos / UpperLimit);
 
-(* EPICS display of limits *)
+(* EPICS display of limits - inverted from the fail-safe NC raw inputs, so
+TRUE means the corresponding limit has been reached *)
 stPropValve.xHLS := NOT tofHLSFilter.Q;
 stPropValve.xLLS := NOT tofLLSFilter.Q;]]></ST>
     </Implementation>

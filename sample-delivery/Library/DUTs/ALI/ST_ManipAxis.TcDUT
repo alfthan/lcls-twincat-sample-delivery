@@ -4,6 +4,20 @@
     <Declaration><![CDATA[TYPE ST_ManipAxis :
 STRUCT
 
+(* Manipulator axis interface (ALI manipulator axes X, Y and Z).
+
+   Limit switches: both physical end-of-travel switches are wired NORMALLY
+   CLOSED (NC) / fail-safe. A healthy, untripped switch holds its raw input
+   TRUE, so a switch that has been tripped, a broken wire or an unpowered
+   switch all read FALSE. The raw NC inputs (xHiLS/xLoLS) are used directly
+   as direction permits by FB_ManipAxis - TRUE = clear to move - and are
+   inverted only to produce the EPICS 'limit reached' indicators xHLS/xLLS.
+
+   History:
+   Alex Wallace, 2016-8-8: initial version.
+   2026-12-01: document the fail-safe NC polarity of the raw HLS/LLS inputs
+               (they were previously described as normally open). *)
+
 (* Controls *)
 xEnable	:	BOOL := TRUE;
 rReqAbsPos	:	REAL;
@@ -17,9 +31,11 @@ uiMsta	:	UINT;
 rActPos	:	REAL;
 //Axis enabled readback
 xEnabled	:	BOOL;
-//EPICS High Limit Switch (NO)
+//EPICS High Limit Switch indicator: TRUE = high limit reached (or NC input
+//lost/faulted). Inverted from the fail-safe NC raw input xHiLS.
 xHLS	:	BOOL;
-//EPICS Low Limit Switch (NO)
+//EPICS Low Limit Switch indicator: TRUE = low limit reached (or NC input
+//lost/faulted). Inverted from the fail-safe NC raw input xLoLS.
 xLLS	:	BOOL;
 //EPICS MOVN
 xMovn	:	BOOL;
@@ -34,7 +50,11 @@ lrVelocity	:	LREAL	:=1; //mm/s
 
 eState	:	E_AxisMotionState;
 
+//Physical high limit switch, wired NORMALLY CLOSED (fail-safe): TRUE = not at
+//limit (clear to move positive), FALSE = at limit, broken wire, unpowered switch
 xHiLS	AT %I* :	BOOL;
+//Physical low limit switch, wired NORMALLY CLOSED (fail-safe): TRUE = not at
+//limit (clear to move negative), FALSE = at limit, broken wire, unpowered switch
 xLoLS	AT %I* :	BOOL;
 
 END_STRUCT
