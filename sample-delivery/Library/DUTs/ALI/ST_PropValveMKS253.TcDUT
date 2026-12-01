@@ -9,8 +9,16 @@ STRUCT
     stepper driver must be inverted to make the increasing counter value correspond to a more open valve. *)
 
     //EPICS Enable Switch
+    {attribute 'pytmc' := '
+        pv: Enable
+        io: io
+     '}
     xEnable	:	BOOL;
     //EPICS Enable Control;
+    {attribute 'pytmc' := '
+        pv: Enabled
+        io: i
+     '}
     xEnabled	:	BOOL;
     //Valve interlock
     xInterlock	:	BOOL;
@@ -24,8 +32,16 @@ STRUCT
     i_HLS	AT %I*	:	BOOL; //Open
     i_LLS	AT %I*	:	BOOL; // Closed
     //Open EPICS LS
+    {attribute 'pytmc' := '
+        pv: OpenSW
+        io: i
+     '}
     xHLS	:	BOOL;
     //Close EPICS LS
+    {attribute 'pytmc' := '
+        pv: CloseSW
+        io: i
+     '}
     xLLS	:	BOOL;
     //Top speed for the valve
     lrMaxSpeed	:	LREAL := 100; //deg/sec
