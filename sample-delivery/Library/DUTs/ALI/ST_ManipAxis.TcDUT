@@ -5,15 +5,15 @@
 STRUCT
 
 (* Controls *)
-xEnable	:	BOOL := TRUE;
-rReqAbsPos	:	REAL;
-rReqRelPos	:	REAL;
-xStart	:	BOOL;
-xStop	:	BOOL;
-wMode	:	E_AxisMoveMode;
+xEnable	:	BOOL := TRUE; //Axis enable request; while TRUE the NC axis is powered and motion is allowed
+rReqAbsPos	:	REAL; //Requested absolute target position [mm]; FB_ManipAxis clamps it to +/-100
+rReqRelPos	:	REAL; //Requested relative move distance [mm]; not implemented by FB_ManipAxis (reserved)
+xStart	:	BOOL; //Move command: rising edge starts a move to rReqAbsPos, FB_ManipAxis clears it
+xStop	:	BOOL; //Halt request; TRUE aborts the active move, FB_ManipAxis clears it
+wMode	:	E_AxisMoveMode; //Requested move mode (Hold/MoveAbs/MoveRel); not implemented by FB_ManipAxis (reserved)
 //EPICS motor status
 uiMsta	:	UINT;
-//EPICS Position readback
+//EPICS Position readback [mm]
 rActPos	:	REAL;
 //Axis enabled readback
 xEnabled	:	BOOL;
@@ -29,13 +29,13 @@ xDmov	:	BOOL;
 xReset	:	BOOL;
 
 (* Axis motor *)
-stAxis	:	AXIS_REF;
+stAxis	:	AXIS_REF; //Axis instance (NC axis, drive and limit inputs) controlled by FB_ManipAxis
 lrVelocity	:	LREAL	:=1; //mm/s
 
-eState	:	E_AxisMotionState;
+eState	:	E_AxisMotionState; //FB_ManipAxis state machine state: Init / MoveEnabled / Error
 
-xHiLS	AT %I* :	BOOL;
-xLoLS	AT %I* :	BOOL;
+xHiLS	AT %I* :	BOOL; //Raw high limit switch input, wired NC: TRUE = limit not tripped
+xLoLS	AT %I* :	BOOL; //Raw low limit switch input, wired NC: TRUE = limit not tripped
 
 END_STRUCT
 END_TYPE
