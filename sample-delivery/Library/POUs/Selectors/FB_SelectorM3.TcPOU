@@ -1,7 +1,25 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <POU Name="FB_SelectorM3" Id="{a6869ee8-a1a6-4578-87e8-3c9673bf57ea}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_SelectorM3
+    <Declaration><![CDATA[(* FB_SelectorM3 -- M3 sample delivery selector.
+Purpose:
+    Owns the two Vici selector valves, the sample/sheath Sensirion flowmeters,
+    the four shakers and the EPICS selector interface (ST_SelectorM3).
+Usage:
+    Call once per PLC cycle. Wire stBaseIO.i_SyncUnitWC to the EtherCAT sync
+    unit word and stSensSerial/stViciSerial to the two EPCOM channels.
+Objectives:
+    Every serial exchange is polled round-robin and is bounded by the driver
+    timeout (i_tTimeOut). A driver that reports an error or times out latches
+    stSelector.xFault and an explicit message in stSelector.sFaultMsg, so a
+    missing device reply is never mistaken for a successful exchange. The
+    latch is cleared only by stSelector.xFaultClear and only while no driver
+    is reporting an error or a timeout.
+History:
+    2026-12-01  Add latched timeout/error fault with explicit message (audit
+                finding #540).
+*)
+FUNCTION_BLOCK FB_SelectorM3
 VAR CONSTANT
 
 END_VAR
@@ -59,12 +77,14 @@ VAR
     fbSensSerial : FB_SerialCommWrapper;
     stSensSerial : ST_SerialComm;
 
-    stStatus: STRING;
     udCount: UDINT;
 
     tofReset: TOF;
 
     iIdOld	:	INT;
+
+    xAnyDeviceFault	:	BOOL;   // TRUE while any driver reports an error or a timeout
+    iFaultIndex		:	INT;    // loop index for scanning the driver arrays for faults
 
     viciIndex: INT := 1;
     fmIndex: INT := 1;
@@ -75,7 +95,29 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[//Flowmeters
+      <ST><![CDATA[(* Latched device faults *)
+(* A Vici valve or Sensirion flowmeter that does not answer within its timeout
+   latches a fault with an explicit message in the actions below. The latch is
+   cleared only on an explicit FaultClear request, and only while no driver is
+   reporting an error or a timeout, i.e. from a known-safe state. This runs
+   before the drivers are polled, so a fault that is still present re-latches
+   in the same scan. *)
+xAnyDeviceFault := FALSE;
+FOR iFaultIndex := 1 TO 2 DO
+    xAnyDeviceFault := xAnyDeviceFault
+        OR afbViciDriver[iFaultIndex].q_xError OR afbViciDriver[iFaultIndex].q_xTimeout
+        OR afbSensirionDriver[iFaultIndex].q_xError OR afbSensirionDriver[iFaultIndex].q_xTimeout;
+END_FOR
+
+IF stSelector.xFaultClear THEN
+    stSelector.xFaultClear := FALSE;
+    IF NOT xAnyDeviceFault THEN
+        stSelector.xFault := FALSE;
+        stSelector.sFaultMsg := '';
+    END_IF
+END_IF
+
+//Flowmeters
 //////////////////////////////////////
 Sensirion();
 //Bronkhorst();
@@ -117,6 +159,15 @@ afbSensirionDriver[fmIndex](
 IF afbSensirionDriver[fmIndex].q_xDone OR
     afbSensirionDriver[fmIndex].q_xError OR
     afbSensirionDriver[fmIndex].q_xTimeout THEN
+
+    (* A timed out or failed exchange is a fault, never a success *)
+    IF afbSensirionDriver[fmIndex].q_xTimeout THEN
+        stSelector.xFault := TRUE;
+        stSelector.sFaultMsg := CONCAT('Sensirion flowmeter ', CONCAT(INT_TO_STRING(fmIndex), ' read timeout'));
+    ELSIF afbSensirionDriver[fmIndex].q_xError THEN
+        stSelector.xFault := TRUE;
+        stSelector.sFaultMsg := CONCAT('Sensirion flowmeter ', CONCAT(INT_TO_STRING(fmIndex), ' read error'));
+    END_IF
 
     astSelFM[fmIndex].rFlow := astSelFM[fmIndex].stStat.rFlow;
     astSelFM[fmIndex].xFMOoR := astSelFM[fmIndex].stStat.xOoR;
@@ -163,6 +214,16 @@ afbViciDriver[viciIndex](
 IF 	afbViciDriver[viciIndex].q_xDone OR
     afbViciDriver[viciIndex].q_xError OR
     afbViciDriver[viciIndex].q_xTimeout THEN
+
+    (* A timed out or failed exchange is a fault, never a success *)
+    IF afbViciDriver[viciIndex].q_xTimeout THEN
+        stSelector.xFault := TRUE;
+        stSelector.sFaultMsg := CONCAT('Vici valve ', CONCAT(INT_TO_STRING(viciIndex), ' communication timeout'));
+    ELSIF afbViciDriver[viciIndex].q_xError THEN
+        stSelector.xFault := TRUE;
+        stSelector.sFaultMsg := CONCAT(CONCAT('Vici valve ', CONCAT(INT_TO_STRING(viciIndex), ': ')), afbViciDriver[viciIndex].q_sResult);
+    END_IF
+
     (* reset function for next time *)
     afbViciDriver[viciIndex](i_xExecute:=FALSE,
         iq_stSerialRXBuffer:= stViciSerial.RxBuffer,

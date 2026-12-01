@@ -76,6 +76,29 @@ STRUCT
     '}
     stSampleNames	:	ST_Strings;
 
+    // Latched device fault handling
+    (* A Vici selector valve or Sensirion flowmeter that fails to answer within its
+       timeout latches a fault here with an explicit message, so a missing reply is
+       never treated as a successful exchange.  The latch is cleared only by an
+       explicit FaultClear request. *)
+    {attribute 'pytmc' := '
+        pv: Fault
+        io: i
+        field: ZNAM NO FAULT
+        field: ONAM FAULT
+     '}
+    xFault			:	BOOL;		// latched device fault: a valve/flowmeter exchange timed out or failed
+    {attribute 'pytmc' := '
+        pv: FaultMsg
+        io: i
+     '}
+    sFaultMsg		:	STRING(255);	// explicit text of the latched fault, empty when there is no fault
+    {attribute 'pytmc' := '
+        pv: FaultClear
+        io: io
+     '}
+    xFaultClear		:	BOOL;		// request to clear the latched fault, cleared by FB_SelectorM3 each scan
+
 END_STRUCT
 END_TYPE
 ]]></Declaration>
