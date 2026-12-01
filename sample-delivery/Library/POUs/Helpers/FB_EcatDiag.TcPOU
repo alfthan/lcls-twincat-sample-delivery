@@ -2,6 +2,9 @@
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.0.26">
   <POU Name="FB_EcatDiag" Id="{5f761df3-17d1-44c1-84cd-865068aed9a8}">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_EcatDiag
+VAR CONSTANT
+    c_TermStateArraySize : INT := 256; //Capacity of astTermStates: one ST_EcSlaveState per EtherCAT slave
+END_VAR
 VAR_INPUT
     i_AMSNetId	:	AMSNETID; //Connect this to an AMSNETID structure as a PLC input. Then link the input to the AMSNETID name in the master info.
     i_xFirstPass	:	BOOL;
@@ -11,12 +14,15 @@ VAR_OUTPUT
 END_VAR
 VAR
     sNetId : T_AmsNetId;
-    astTermStates : ARRAY[1..256] OF ST_EcSlaveState;
+    astTermStates : ARRAY[1..c_TermStateArraySize] OF ST_EcSlaveState; //ECAT slave states buffer
 
     fbGetAllSlaveStates     : FB_EcGetAllSlaveStates;
     ftReset	: F_TRIG;
 
     iterator: INT;
+
+    nSlavesReported : UINT; //Slave count as reported by the EtherCAT master: untrusted, may exceed the buffer
+    nSlavesToCheck  : INT;  //nSlavesReported clamped to c_TermStateArraySize; the FOR loop upper bound
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -31,9 +37,19 @@ fbGetAllSlaveStates(sNetId:=sNetId, pStateBuf := ADR(astTermStates), cbBufLen:=S
 
 //Cycle through each entry in the array and check if we have anyone not in OP and that the link state is good.
 // If so, then set our global IO bad boolean.
-IF fbGetAllSlaveStates.nSlaves > 0 THEN
+//The slave count comes from the EtherCAT master and is not trusted: a reported count
+//larger than the buffer would index astTermStates past its end. Clamp it to the array
+//capacity before it becomes the loop bound.
+nSlavesReported := fbGetAllSlaveStates.nSlaves;
+IF nSlavesReported > INT_TO_UINT(c_TermStateArraySize) THEN
+    nSlavesToCheck := c_TermStateArraySize;
+ELSE
+    nSlavesToCheck := UINT_TO_INT(nSlavesReported);
+END_IF
+
+IF nSlavesToCheck > 0 THEN
     q_xAllStatesGood := TRUE;
-FOR iterator := 1 TO (fbGetAllSlaveStates.nSlaves -1) BY 1
+FOR iterator := 1 TO (nSlavesToCheck -1) BY 1
     DO
     IF NOT( (astTermStates[iterator].deviceState = EC_DEVICE_STATE_OP) AND (astTermStates[iterator].linkState = EC_LINK_STATE_OK)) THEN
         q_xAllStatesGood := FALSE;
