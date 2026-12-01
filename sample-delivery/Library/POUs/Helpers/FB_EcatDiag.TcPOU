@@ -1,7 +1,20 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.0.26">
   <POU Name="FB_EcatDiag" Id="{5f761df3-17d1-44c1-84cd-865068aed9a8}">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_EcatDiag
+    <Declaration><![CDATA[(*
+EtherCAT bus diagnostic helper.
+
+Requests the states of all EtherCAT slaves on the bus and sets q_xAllStatesGood
+when every scanned slave is in OP state with a valid link.
+
+Usage: link i_AMSNetId to the AMSNETID of the EtherCAT master and pulse i_xFirstPass
+on the first PLC cycle. A new request is issued as soon as the previous one finished.
+
+History:
+2026-12-01 taio-generic-0 - slave state buffer sized from GVL_Ecat.MAX_SLAVES and the
+                           slave scan clamped to that buffer size
+*)
+FUNCTION_BLOCK FB_EcatDiag
 VAR_INPUT
     i_AMSNetId	:	AMSNETID; //Connect this to an AMSNETID structure as a PLC input. Then link the input to the AMSNETID name in the master info.
     i_xFirstPass	:	BOOL;
@@ -11,12 +24,13 @@ VAR_OUTPUT
 END_VAR
 VAR
     sNetId : T_AmsNetId;
-    astTermStates : ARRAY[1..256] OF ST_EcSlaveState;
+    astTermStates : ARRAY[1..GVL_Ecat.MAX_SLAVES] OF ST_EcSlaveState; //ECAT slave state buffer, sized by the maximum slave count
 
     fbGetAllSlaveStates     : FB_EcGetAllSlaveStates;
     ftReset	: F_TRIG;
 
-    iterator: INT;
+    iterator: INT; //Slave state scan index
+    nSlaveLimit : UINT; //Highest slave index to scan, clamped to the astTermStates buffer size
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -33,7 +47,12 @@ fbGetAllSlaveStates(sNetId:=sNetId, pStateBuf := ADR(astTermStates), cbBufLen:=S
 // If so, then set our global IO bad boolean.
 IF fbGetAllSlaveStates.nSlaves > 0 THEN
     q_xAllStatesGood := TRUE;
-FOR iterator := 1 TO (fbGetAllSlaveStates.nSlaves -1) BY 1
+    //Clamp the scan to the buffer size: the slave count is read from the EtherCAT master, so it must not index past astTermStates
+    nSlaveLimit := fbGetAllSlaveStates.nSlaves;
+    IF nSlaveLimit > GVL_Ecat.MAX_SLAVES THEN
+        nSlaveLimit := GVL_Ecat.MAX_SLAVES;
+    END_IF
+FOR iterator := 1 TO (nSlaveLimit -1) BY 1
     DO
     IF NOT( (astTermStates[iterator].deviceState = EC_DEVICE_STATE_OP) AND (astTermStates[iterator].linkState = EC_LINK_STATE_OK)) THEN
         q_xAllStatesGood := FALSE;

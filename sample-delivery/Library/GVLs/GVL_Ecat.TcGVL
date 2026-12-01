@@ -1,0 +1,17 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_Ecat" Id="{32f0104e-30ab-4fbf-af6f-732d4c37c737}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+(*
+    EtherCAT configuration constants for the LCLS Sample Delivery library.
+
+    MAX_SLAVES is the capacity of the EtherCAT slave state buffers used by the
+    diagnostic helpers (for example FB_EcatDiag). It has to be at least as large
+    as the slave count of the largest bus this library is deployed on, because
+    the helpers clamp their slave scans to this value.
+*)
+VAR_GLOBAL CONSTANT
+    MAX_SLAVES: UINT := 256; //Maximum number of EtherCAT slaves a diagnostic buffer can hold
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>
