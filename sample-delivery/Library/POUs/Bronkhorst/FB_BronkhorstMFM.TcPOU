@@ -8,9 +8,10 @@ VAR_OUTPUT
 END_VAR
 VAR
         {attribute 'pytmc' := '
-            pv:
+            pv: FlowMeter
+            io: io
          '}
-        stMFM	:	ST_BhElFlow;
+        stMFM	:	ST_BhElFlow;	(* Bronkhorst EL-FLOW meter: published as <instance>:FlowMeter:Flow|Unit|Setpoint *)
 END_VAR
 ]]></Declaration>
     <Implementation>

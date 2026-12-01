@@ -14,29 +14,35 @@ END_VAR
 VAR
     {attribute 'pytmc' := '
         pv: IO
+        io: io
      '}
     stBaseIO : ST_M3DeviceBaseIO;
 
     {attribute 'pytmc' := '
-        pv:
+        pv: Selector
+        io: io
      '}
-    stSelector	:	ST_SelectorM3;
+    stSelector	:	ST_SelectorM3;	(* selector controls, valve status and flows: published as <instance>:Selector:... *)
 
     // Shakers
         {attribute 'pytmc' := '
             pv: Shaker:01
+            io: io
          '}
         stShaker01	:	ST_Shaker;
         {attribute 'pytmc' := '
             pv: Shaker:02
+            io: io
          '}
         stShaker02	:	ST_Shaker;
         {attribute 'pytmc' := '
             pv: Shaker:03
+            io: io
          '}
         stShaker03	:	ST_Shaker;
         {attribute 'pytmc' := '
             pv: Shaker:04
+            io: io
          '}
         stShaker04	:	ST_Shaker;
 
@@ -51,6 +57,7 @@ VAR
 
     {attribute 'pytmc' := '
         pv: Sensirion
+        io: io
      '}
     astSelFM	: ARRAY[1..2] OF	ST_SensirionFM; //Address 1 is low flow, address 2 is high flow, low flow is mapped to M2 flow
 
