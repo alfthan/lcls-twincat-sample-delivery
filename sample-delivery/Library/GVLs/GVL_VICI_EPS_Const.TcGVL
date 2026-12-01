@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_VICI_EPS_Const" Id="{a25285b1-e634-4a29-b164-8bcda4c46c53}">
+    <Declaration><![CDATA[(*
+    GVL_VICI_EPS_Const - named constants for the VICI EPS port counts and EPS bit layout.
+
+    PURPOSE
+        Declares, once, the port count of each VICI valve head this library
+        drives and the index of the single EPS bit a VICI port carries. The
+        production blocks FB_4PVICI_EPS and FB_12PVICI_EPS (plus the
+        non-EPS wrappers FB_4PortViciValve and FB_12PortVici, which talk to the
+        same heads) and the unit test FB_VICI_EPS_TEST read these constants
+        instead of repeating the literals. Changing a port count or the EPS bit
+        layout is then one edit in one declaration and cannot drift between
+        production code and test code.
+
+    USAGE
+        aEPS : ARRAY[1..K_4PVICI_NUM_PORTS] OF E_VICI_PORT_EPS;
+        iNumPorts : INT := K_12PVICI_NUM_PORTS;
+        fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
+
+    HISTORY
+        2026-12-01 / Scirix Agent
+            Created; the literal port counts (4 and 12), the EPS array bounds and
+            the setBit() bit index 0 are now taken from these constants. Values
+            unchanged, so no behaviour change (audit findings #1454 and #940,
+            convention conv_a8288970c008).
+*)
+VAR_GLOBAL CONSTANT
+    // Number of sample ports on a 4-port VICI valve head.
+    K_4PVICI_NUM_PORTS : INT := 4;
+
+    // Number of sample ports on a 12-port VICI valve head.
+    K_12PVICI_NUM_PORTS : INT := 12;
+
+    // Index, within DUT_EPS.nFlags, of the EPS bit belonging to a VICI port.
+    // FB_EPS.setBit() writes that bit, and the port reports bEPS_OK only while
+    // every bit of nFlags is TRUE: bit TRUE = EPS OK (port unlocked),
+    // bit FALSE = EPS not OK (port locked).
+    K_VICI_EPS_PORT_BIT : BYTE := 0;
+END_VAR
+]]></Declaration>
+  </GVL>
+</TcPlcObject>

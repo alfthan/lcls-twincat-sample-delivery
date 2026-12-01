@@ -12,11 +12,13 @@ VAR
 // These Fbs need to be defined outside of Test for Timers To Function Correcly.
 
     fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
+    // Port count and EPS bit layout are declared once in GVL_VICI_EPS_Const so
+    // this test cannot drift from the production FBs.
+    aEPS : ARRAY[1..K_4PVICI_NUM_PORTS] OF E_VICI_PORT_EPS;
     fbEPS : FB_EPS;
     bAllPortsLocked : BOOL;
     iReqNewPort : INT := 1;
-    iNumPorts: INT := 4;
+    iNumPorts: INT := K_4PVICI_NUM_PORTS;
     bExternalSignal: BOOL;
     bOverride : BOOL := FALSE;
     fbTestTimer : TON;
@@ -37,14 +39,14 @@ TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires();
     <Method Name="TestActivePortBecomesLockedExpectExternalSignalSetTrue" Id="{410125a3-8cc0-4ee9-90f5-443f51d6ea3e}">
       <Declaration><![CDATA[METHOD TestActivePortBecomesLockedExpectExternalSignalSetTrue :  REFERENCE TO FB_Test
 VAR
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
+    aEPS : ARRAY[1..K_4PVICI_NUM_PORTS] OF E_VICI_PORT_EPS;
     fbViciEPS : FB_VICI_EPS_LOGIC;
     fbEPS : FB_EPS;
 
     bAllPortsLocked : BOOL;
     bExternalSignal : BOOL;
     iReqNewPort : INT;
-    iNumPorts :INT := 4;
+    iNumPorts :INT := K_4PVICI_NUM_PORTS;
     bOverride : BOOL := FALSE;
 END_VAR
 ]]></Declaration>
@@ -52,16 +54,16 @@ END_VAR
         <ST><![CDATA[TEST('TestActivePortBecomesLockedExpectExternalSignalSetTrue');
 
 fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbViciEPS(aPortEPS := aEPS,
     iReqPort := 1,
@@ -80,16 +82,16 @@ AssertEquals_BOOL(
 );
 
 fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, FALSE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
 fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 
 fbViciEPS(aPortEPS := aEPS,
@@ -136,29 +138,29 @@ VAR_INPUT
 END_VAR
 VAR
     fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
+    aEPS : ARRAY[1..K_4PVICI_NUM_PORTS] OF E_VICI_PORT_EPS;
 
     fbEPS : FB_EPS;
 
     bAllPortsLocked : BOOL;
     iReqNewPort : INT;
-    iNumPorts: INT := 4;
+    iNumPorts: INT := K_4PVICI_NUM_PORTS;
     bExternalSignal: BOOL;
     bOverride : BOOL := FALSE;
 END_VAR]]></Declaration>
       <Implementation>
         <ST><![CDATA[TEST('TestAllPortsLockedExpectbAllPortsLockedToBeTrue');
 fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbViciEPS(aPortEPS := aEPS,
     iReqPort := 1,
@@ -176,16 +178,16 @@ AssertEquals_BOOL(
 );
 
 fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, FALSE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
 fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, FALSE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
 fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, FALSE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
 fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, FALSE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
 fbViciEPS(aPortEPS := aEPS,
     iReqPort := 1,
@@ -215,16 +217,16 @@ END_VAR
 
 IF bTestInit THEN
     fbEPS(eps:=aEPS[1].stEPS);
-    fbEPS.setBit(0, FALSE);
+    fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
     fbEPS(eps:=aEPS[2].stEPS);
-    fbEPS.setBit(0, FALSE);
+    fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
     fbEPS(eps:=aEPS[3].stEPS);
-    fbEPS.setBit(0, FALSE);
+    fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
     fbEPS(eps:=aEPS[4].stEPS);
-    fbEPS.setBit(0, TRUE);
+    fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
     fbViciEPS.M_SET_OVERRIDE_RESET_TIME(tNewTime:=T#100ms);
     fbTestTimer.PT := T#500ms;
@@ -301,13 +303,13 @@ VAR_INPUT
 END_VAR
 VAR
     fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
+    aEPS : ARRAY[1..K_4PVICI_NUM_PORTS] OF E_VICI_PORT_EPS;
 
     fbEPS : FB_EPS;
 
     bAllPortsLocked : BOOL;
     iReqNewPort : INT := 1;
-    iNumPorts: INT := 4;
+    iNumPorts: INT := K_4PVICI_NUM_PORTS;
     bExternalSignal: BOOL;
     bOverride : BOOL := FALSE;
 END_VAR
@@ -315,16 +317,16 @@ END_VAR
       <Implementation>
         <ST><![CDATA[TEST('TestEpsPortStatusChangeExpectPortStatusToChange');
 fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 // MAKE PORT 1 ACTIVE
 fbViciEPS(aPortEPS := aEPS,
@@ -361,7 +363,7 @@ AssertEquals_INT(
 
 // MAKE PORT 1 LOCKED
 fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, FALSE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
 fbViciEPS(aPortEPS := aEPS,
     iReqPort := 2,
@@ -387,12 +389,12 @@ VAR_INPUT
 END_VAR
 VAR
     fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
+    aEPS : ARRAY[1..K_4PVICI_NUM_PORTS] OF E_VICI_PORT_EPS;
 
     fbEPS : FB_EPS;
     bAllPortsLocked : BOOL;
     iReqNewPort : INT;
-    iNumPorts : INT := 4;
+    iNumPorts : INT := K_4PVICI_NUM_PORTS;
     bExternalSignal: BOOL;
     bOverride : BOOL := FALSE;
 
@@ -402,16 +404,16 @@ END_VAR]]></Declaration>
       <Implementation>
         <ST><![CDATA[TEST('TestLockedPortMovesWithOverrideExpectPortToMove');
 fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, FALSE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
 fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 // REQUEST PORT 1
 fbViciEPS(aPortEPS := aEPS,
@@ -453,11 +455,11 @@ VAR_INPUT
 END_VAR
 VAR
     fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
+    aEPS : ARRAY[1..K_4PVICI_NUM_PORTS] OF E_VICI_PORT_EPS;
     fbEPS : FB_EPS;
     bAllPortsLocked : BOOL;
     iReqNewPort : INT;
-    iNumPorts : INT := 4;
+    iNumPorts : INT := K_4PVICI_NUM_PORTS;
     bExternalSignal : BOOL;
     bOverride : BOOL := FALSE;
 END_VAR
@@ -466,16 +468,16 @@ END_VAR
         <ST><![CDATA[TEST('TestRequestEpsNotOkPortExpectNoPortChange');
 
 fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, FALSE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, FALSE);
 
 fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
+fbEPS.setBit(K_VICI_EPS_PORT_BIT, TRUE);
 
 // REQUEST PORT 1
 fbViciEPS(aPortEPS := aEPS,

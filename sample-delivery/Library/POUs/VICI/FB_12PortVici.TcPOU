@@ -9,7 +9,7 @@ VAR_OUTPUT
 END_VAR
 VAR
     fbNporValve : FB_ViciValve;
-    iNumPorts : INT := 12;
+    iNumPorts : INT := K_12PVICI_NUM_PORTS; // 12-port head, see GVL_VICI_EPS_Const.
 
     {attribute 'pytmc' := '
         pv: iReqPos

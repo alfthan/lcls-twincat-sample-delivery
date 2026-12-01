@@ -18,7 +18,7 @@ VAR
         io: io
     '}
     fbNporValveEPS : FB_ViciValveEPS;
-    iNumPorts : INT := 12;
+    iNumPorts : INT := K_12PVICI_NUM_PORTS; // 12-port head, see GVL_VICI_EPS_Const.
 
     {attribute 'pytmc' := '
         pv: SampleNames
