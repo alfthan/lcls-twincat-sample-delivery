@@ -3,7 +3,11 @@
   <POU Name="FB_SelectorM3" Id="{a6869ee8-a1a6-4578-87e8-3c9673bf57ea}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_SelectorM3
 VAR CONSTANT
-
+    (* Number of Sensirion flow meters on this selector, i.e. the upper
+       bound of astSelFM / afbSensirionDriver. Channel 1 of the selector's
+       EP6002 serial link is one SHDLC bus shared by both meters, so the
+       Sensirion() action polls them one at a time and wraps fmIndex here. *)
+    c_FlowMeterCount : INT := 2;
 END_VAR
 VAR_INPUT
 END_VAR
@@ -67,7 +71,7 @@ VAR
     iIdOld	:	INT;
 
     viciIndex: INT := 1;
-    fmIndex: INT := 1;
+    fmIndex: INT := 1;	// flow meter currently being polled by Sensirion() (1..c_FlowMeterCount)
 
     //stComIn_EP6002P1		AT %I*	:	EL6inData22B (*KL6inData22B*);
     //stComOut_EP6002P1		AT %Q*	:	EL6outData22B (*KL6outData22B*);
@@ -125,6 +129,8 @@ IF afbSensirionDriver[fmIndex].q_xDone OR
     astSelFM[fmIndex].xFMModeRb := astSelFM[fmIndex].stStat.xFMMode;
 
     //M3 flows
+    (* Publish under the selector's own names: meter 1 is the sample
+       (low) flow and meter 2 the liquid-sheath (high) flow. *)
     IF fmIndex = 1 THEN
         stSelector.rLowFlow := astSelFM[fmIndex].stStat.rFlow;
     ELSIF fmIndex = 2 THEN
@@ -134,8 +140,16 @@ IF afbSensirionDriver[fmIndex].q_xDone OR
     (* reset function for next time *)
     afbSensirionDriver[fmIndex].Reset();
 
+    (* Move on to the next meter, wrapping back to the first one after the
+       last. fmIndex is the bus arbiter for the shared Channel 1 SHDLC link:
+       it only advances once the active driver reported done/error/timeout
+       (bounded by its i_tTimeOut), so two polls never overlap on the wire.
+       The wrap must be c_FlowMeterCount, not 1 - wrapping at the first
+       meter left astSelFM[2] never polled, which kept
+       stSelector.rHighFlow (LiquidSheathFlow) stale and hid flowmeter-2
+       faults. *)
     fmIndex := fmIndex + 1;
-    IF fmIndex > 1 THEN fmIndex := 1;	END_IF
+    IF fmIndex > c_FlowMeterCount THEN fmIndex := 1; END_IF
 END_IF
 
 ]]></ST>
