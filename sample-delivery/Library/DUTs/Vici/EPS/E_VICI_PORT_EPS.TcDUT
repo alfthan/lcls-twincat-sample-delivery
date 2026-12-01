@@ -4,7 +4,7 @@
     <Declaration><![CDATA[TYPE E_VICI_PORT_EPS :
 STRUCT
     {attribute 'pytmc' := 'pv: stEPS'}
-    stEPS : DUT_EPS;
+    stEPS : ST_EPS;
     {attribute 'pytmc' := 'pv: ePortStatus'}
     ePortStatus : E_VICI_EPS_PORT_STATUS;
 END_STRUCT
