@@ -1,7 +1,22 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_SensirionDriver" Id="{488a4133-fd90-4650-a462-ed858576b004}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_SensirionDriver
+    <Declaration><![CDATA[(* FB_SensirionDriver
+
+   Purpose: drive a Sensirion SHDLC flow meter over the shared serial buffers.
+   Usage:   pulse i_xExecute and poll q_xDone / q_xError / q_xTimeout; device
+            settings are read back into q_stStatus.
+   Objectives: every state transition and every failure is visible to the
+            diagnostics consumers, not only to a local result buffer.
+   Diagnostics: events are emitted through the shared LCLS General logger
+            (FB_LogMessage, subsystem E_Subsystem.SDS). q_asResult is kept as
+            the API result history only.
+   History: 2026-12-01 - route diagnostics through the shared logger (task #709)
+*)
+FUNCTION_BLOCK FB_SensirionDriver
+VAR CONSTANT
+    c_ResultSize	:	INT := 60;	(* Number of entries kept in the q_asResult history *)
+END_VAR
 
 VAR_INPUT
     i_xExecute				: BOOL := FALSE;		(* rising edge execute *)
@@ -13,7 +28,7 @@ VAR_OUTPUT
     q_xError				: BOOL;
     q_xWarning				: BOOL;					(* set in the event of an unexpected reply *)
     q_xTimeout				: BOOL;
-    q_asResult				: ARRAY[1..60] OF STRING(255);
+    q_asResult				: ARRAY[1..c_ResultSize] OF STRING(255);	(* API result history, diagnostics go to the logger *)
     q_stStatus				: ST_SensirionFMStatus;
     q_xInitComplete			: BOOL;
 END_VAR
@@ -49,6 +64,11 @@ VAR
     //Command delays
     tonCommandDelay : TON;
 xcatch : BOOL;
+
+    //Diagnostics
+    fbLogger			: FB_LogMessage := (eSubsystem := E_Subsystem.SDS);	(* Shared project logger *)
+    sLastLogMessage		: STRING(255);			(* Last text sent to the logger, repeats are suppressed *)
+    eLastLogSeverity	: TcEventSeverity;		(* Severity of the last logged text *)
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -73,14 +93,12 @@ IF rtExecute.Q  THEN
             iStep := 400;
             xInitComplete := FALSE;
             q_stStatus.xFlowValid := FALSE;
-            q_asResult[iResultIndex] := 'Reinitializing';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'Reinitializing', eSeverity := TcEventSeverity.Info);
         END_IF
     ELSIF i_stControl.xReset THEN
         iStep := 400;
         q_stStatus.xFlowValid := FALSE;
-        q_asResult[iResultIndex] := 'Reinitializing';
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := 'Reinitializing', eSeverity := TcEventSeverity.Info);
     ELSE
         iStep := 9;
     END_IF
@@ -102,20 +120,17 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 9 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 9 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
         //abRxdata := fbSensirionTransaction.q_baRxData;
         IF UDINT_TO_BOOL(MEMCPY(destAddr:=ADR(xMode), srcAddr:=ADR(fbSensirionTransaction.q_baRxData), n:=1)) THEN
             q_stStatus.xFMMode := BYTE_TO_BOOL(xMode);
             fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
-            q_asResult[iResultIndex] := CONCAT('Step 9 complete. Cal mode is set to: ', BYTE_TO_STRING(xMode));
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := CONCAT('Step 9 complete. Cal mode is set to: ', BYTE_TO_STRING(xMode)), eSeverity := TcEventSeverity.Info);
         ELSE
             iStep := 9000;
-            q_asResult[iResultIndex] := 'Memcpy in step 9 failed';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'Memcpy in step 9 failed', eSeverity := TcEventSeverity.Error);
         END_IF
         iStep := 10;
     END_IF
@@ -136,22 +151,19 @@ CASE iStep OF
             iq_stSerialTXBuffer:= iq_stSerialTXBuffer
             );
         IF fbSensirionTransaction.q_xError THEN
-            q_asResult[iResultIndex] := CONCAT('in Step 10 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := CONCAT('in Step 10 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
             iStep := 9000;
         ELSIF fbSensirionTransaction.q_xDone THEN
             tonCommandDelay(IN:=fbSensirionTransaction.q_xDone, PT:=T#1S);
             IF tonCommandDelay.Q THEN
                 (* No response, completed transaction confirmed by a response*)
-                q_asResult[iResultIndex] := 'Step 10 complete';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Step 10 complete', eSeverity := TcEventSeverity.Info);
                 iStep := 11;
                 fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
             END_IF
         END_IF
     ELSE
-        q_asResult[iResultIndex] := 'Calmode already set';
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := 'Calmode already set', eSeverity := TcEventSeverity.Info);
         iStep := 11;
     END_IF
 
@@ -167,12 +179,10 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 11 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 11 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_bState <> 0 THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 11 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState));
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 11 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState)), eSeverity := TcEventSeverity.Error);
         fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
@@ -181,13 +191,11 @@ CASE iStep OF
             IF UDINT_TO_BOOL(MEMCPY(destAddr:=ADR(xMode), srcAddr:=ADR(fbSensirionTransaction.q_baRxData), n:=1)) THEN
                 q_stStatus.xFMMode := BYTE_TO_BOOL(xMode);
                 fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
-                q_asResult[iResultIndex] := 'Step 11 complete';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Step 11 complete', eSeverity := TcEventSeverity.Info);
                 iStep := 12;
             ELSE
                 iStep := 9000;
-                q_asResult[iResultIndex] := 'Memcpy in step 9 failed';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Memcpy in step 9 failed', eSeverity := TcEventSeverity.Error);
             END_IF
         END_IF
     END_IF
@@ -204,12 +212,10 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 12 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 12 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_bState <> 0 THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 12 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState));
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 12 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState)), eSeverity := TcEventSeverity.Error);
         fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
@@ -218,13 +224,11 @@ CASE iStep OF
             IF UDINT_TO_BOOL(MEMCPY(destAddr:=ADR(iScale), srcAddr:=ADR(fbSensirionTransaction.q_baRxData), n:=2)) THEN //always 2 for the 16 bit wide integer
                 iScale := WORD_TO_INT(HOST_TO_BE16(INT_TO_WORD(iScale)));
                 fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
-                q_asResult[iResultIndex] := 'Step 12 complete';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Step 12 complete', eSeverity := TcEventSeverity.Info);
                 iStep := 13;
             ELSE
                 iStep := 9000;
-                q_asResult[iResultIndex] := 'Memcpy in step 12 failed';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Memcpy in step 12 failed', eSeverity := TcEventSeverity.Error);
             END_IF
         END_IF
     END_IF
@@ -241,12 +245,10 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 13 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 13 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_bState <> 0 THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 13 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState));
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 13 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState)), eSeverity := TcEventSeverity.Error);
         fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
@@ -255,13 +257,11 @@ CASE iStep OF
             IF UDINT_TO_BOOL(MEMCPY(destAddr:=ADR(iUnit), srcAddr:=ADR(fbSensirionTransaction.q_baRxData), n:=2)) THEN //always 2 for the 16 bit wide integer
                 iUnit := WORD_TO_INT(HOST_TO_BE16(INT_TO_WORD(iUnit)));
                 fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
-                q_asResult[iResultIndex] := 'Step 13 complete';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Step 13 complete', eSeverity := TcEventSeverity.Info);
                 iStep := 14;
             ELSE
                 iStep := 9000;
-                q_asResult[iResultIndex] := 'Memcpy in step 13 failed';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Memcpy in step 13 failed', eSeverity := TcEventSeverity.Error);
             END_IF
         END_IF
     END_IF
@@ -278,20 +278,17 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 14 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 14 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_bState <> 0 THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 14 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState));
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 14 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState)), eSeverity := TcEventSeverity.Error);
         fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
         tonCommandDelay(IN:=fbSensirionTransaction.q_xDone, PT:=T#100MS);
         IF tonCommandDelay.Q THEN
             xType := BYTE_TO_BOOL(fbSensirionTransaction.q_baRxData[1]);
-            q_asResult[iResultIndex] := 'Step 14 complete';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'Step 14 complete', eSeverity := TcEventSeverity.Info);
             iStep := 16;
             fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
         END_IF
@@ -309,12 +306,10 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 15 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 15 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_bState <> 0 THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 15 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState));
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 15 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState)), eSeverity := TcEventSeverity.Error);
         fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
@@ -323,13 +318,11 @@ CASE iStep OF
             IF UDINT_TO_BOOL(MEMCPY(destAddr:=ADR(uiOffset), srcAddr:=ADR(fbSensirionTransaction.q_baRxData), n:=2)) THEN //always 2 for the 16 bit wide integer
                 uiOffset := WORD_TO_UINT(HOST_TO_BE16(UINT_TO_WORD(uiOffset)));
                 A_ClearTransaction();  (* reset *)
-                q_asResult[iResultIndex] := CONCAT('Step 15 complete, offset is: ', UINT_TO_STRING(uiOffset));
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := CONCAT('Step 15 complete, offset is: ', UINT_TO_STRING(uiOffset)), eSeverity := TcEventSeverity.Info);
                 iStep := 16;
             ELSE
                 iStep := 9000;
-                q_asResult[iResultIndex] := 'Memcpy in step 15 failed';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Memcpy in step 15 failed', eSeverity := TcEventSeverity.Error);
             END_IF
             A_ClearTransaction();  (* reset *)
         END_IF
@@ -347,12 +340,10 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 16 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 16 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_bState <> 0 THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 16 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState));
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 16 serial transaction failed with error state: ', BYTE_TO_STRING(fbSensirionTransaction.q_bState)), eSeverity := TcEventSeverity.Error);
         fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
@@ -360,8 +351,7 @@ CASE iStep OF
         IF tonCommandDelay.Q THEN
             xLinear := BYTE_TO_BOOL(fbSensirionTransaction.q_baRxData[1]);
             A_ClearTransaction();  (* reset *)
-            q_asResult[iResultIndex] := CONCAT('Step 16 complete, linear is: ', BOOL_TO_STRING(xLinear));
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := CONCAT('Step 16 complete, linear is: ', BOOL_TO_STRING(xLinear)), eSeverity := TcEventSeverity.Info);
             iStep := 20;
         END_IF
     END_IF
@@ -388,14 +378,12 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 400 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 400 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
         tonCommandDelay(IN:=fbSensirionTransaction.q_xDone, PT:=T#250MS);
         IF tonCommandDelay.Q THEN
-            q_asResult[iResultIndex] := 'Measurement stop command sent';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'Measurement stop command sent', eSeverity := TcEventSeverity.Info);
             iStep:=405;
             fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
         END_IF
@@ -413,8 +401,7 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 405 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 405 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
         (* The status measurement is available at the rx data here *)
@@ -422,24 +409,21 @@ CASE iStep OF
             IF UDINT_TO_BOOL(MEMCPY(destAddr:=ADR(q_stStatus.bStatus), srcAddr:=ADR(fbSensirionTransaction.q_baRxData), n:=1)) THEN
                 IF q_stStatus.bStatus.0 = 0 THEN //lsb of bStatus is idle
                     iStep :=410;
-                    q_asResult[iResultIndex] := 'Sensor is idle.';
-                    iResultIndex := iResultIndex +1;
+                    M_LogEvent(sMessage := 'Sensor is idle.', eSeverity := TcEventSeverity.Info);
                     fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
                 ELSE
                     iStep := 400;
                     iIdleAttempt := iIdleAttempt + 1;
-                    q_asResult[iResultIndex +1] := CONCAT('Failed to move to idle state in step 405, attempt ' , CONCAT(INT_TO_STRING(iIdleAttempt) , ' of 3'));
+                    M_LogEvent(sMessage := CONCAT('Failed to move to idle state in step 405, attempt ' , CONCAT(INT_TO_STRING(iIdleAttempt) , ' of 3')), eSeverity := TcEventSeverity.Warning);
                     IF iIdleAttempt = 3 THEN iStep := 9000; iIdleAttempt := 0; END_IF
                     fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
                 END_IF
             ELSE
                 iStep := 9000;
-                q_asResult[iResultIndex] := 'Memcpy in step 405 failed';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Memcpy in step 405 failed', eSeverity := TcEventSeverity.Error);
             END_IF
         ELSE
-            q_asResult[iResultIndex] := 'No status data returned';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'No status data returned', eSeverity := TcEventSeverity.Error);
             iStep := 9000;
         END_IF
     END_IF
@@ -456,14 +440,12 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 400 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 400 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
         tonCommandDelay(IN:=fbSensirionTransaction.q_xDone, PT:=T#200MS);
         IF tonCommandDelay.Q THEN
-            q_asResult[iResultIndex] := 'Device reset command sent';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'Device reset command sent', eSeverity := TcEventSeverity.Info);
             iStep:=8000;
             xInitComplete := FALSE;
             fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
@@ -485,16 +467,14 @@ CASE iStep OF
             iq_stSerialTXBuffer:= iq_stSerialTXBuffer
             );
         IF fbSensirionTransaction.q_xError THEN
-            q_asResult[iResultIndex] := CONCAT('in Step 20 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := CONCAT('in Step 20 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
             iStep := 9000;
         ELSIF fbSensirionTransaction.q_xDone THEN
             tonCommandDelay(IN:=fbSensirionTransaction.q_xDone, PT:=T#250MS);
             IF tonCommandDelay.Q THEN
                 (* No response, completed transaction confirmed by a response*)
                 iStep := 21;
-                q_asResult[iResultIndex] := CONCAT('Sent start measurement command', fbSensirionTransaction.q_sResult);
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := CONCAT('Sent start measurement command', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Info);
                 fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
             END_IF
         END_IF
@@ -511,8 +491,7 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 21 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 21 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
         (* The status measurement is available at the rx data here *)
@@ -521,26 +500,22 @@ CASE iStep OF
                 IF q_stStatus.bStatus.1 = 1 THEN
                     iStep :=30;
                     xInitComplete	:= TRUE;
-                    q_asResult[iResultIndex] := 'Init success, sensor is measuring.';
-                    iResultIndex := iResultIndex +1;
+                    M_LogEvent(sMessage := 'Init success, sensor is measuring.', eSeverity := TcEventSeverity.Info);
                     fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
                 ELSIF q_stStatus.bStatus.0 = 1 THEN
                     iStep :=21; // if the sensor is busy, and not yet measuring, perhaps we try again
-                    q_asResult[iResultIndex] := 'Sensor is busy...';
-                    iResultIndex := iResultIndex +1;
+                    M_LogEvent(sMessage := 'Sensor is busy...', eSeverity := TcEventSeverity.Info);
                     fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
                 ELSE
                     iStep := 9000;
-                    q_asResult[iResultIndex +1] := 'Failed to start cont. measurement in step 21';
+                    M_LogEvent(sMessage := 'Failed to start cont. measurement in step 21', eSeverity := TcEventSeverity.Error);
                 END_IF
             ELSE
                 iStep := 9000;
-                q_asResult[iResultIndex] := 'Memcpy in step 21 failed';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Memcpy in step 21 failed', eSeverity := TcEventSeverity.Error);
             END_IF
         ELSE
-            q_asResult[iResultIndex] := 'No status data returned in step 21';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'No status data returned in step 21', eSeverity := TcEventSeverity.Error);
             iStep := 9000;
         END_IF
     END_IF
@@ -559,8 +534,7 @@ CASE iStep OF
         iq_stSerialTXBuffer:= iq_stSerialTXBuffer
         );
     IF fbSensirionTransaction.q_xError THEN
-        q_asResult[iResultIndex] := CONCAT('in Step 30 serial transaction failed with message: ', fbSensirionTransaction.q_sResult);
-        iResultIndex := iResultIndex +1;
+        M_LogEvent(sMessage := CONCAT('in Step 30 serial transaction failed with message: ', fbSensirionTransaction.q_sResult), eSeverity := TcEventSeverity.Error);
         iStep := 9000;
     ELSIF fbSensirionTransaction.q_xDone THEN
         (* The flow measurement is available at the rx data here *)
@@ -608,8 +582,7 @@ CASE iStep OF
 
                 ELSE
                     iStep := 9000;
-                    q_asResult[iResultIndex] := 'iUnit not recognized in step 30';
-                    iResultIndex := iResultIndex +1;
+                    M_LogEvent(sMessage := 'iUnit not recognized in step 30', eSeverity := TcEventSeverity.Error);
                 END_IF
                 (* Stuff worked, go to 8000 *)
                 iStep := 8000;
@@ -617,12 +590,10 @@ CASE iStep OF
                 tonDelay.IN := FALSE;
             ELSE
                 iStep := 9000;
-                q_asResult[iResultIndex] := 'Memcpy in step 30 failed';
-                iResultIndex := iResultIndex +1;
+                M_LogEvent(sMessage := 'Memcpy in step 30 failed', eSeverity := TcEventSeverity.Error);
             END_IF
         ELSE
-            q_asResult[iResultIndex] := 'No flow data returned';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'No flow data returned', eSeverity := TcEventSeverity.Error);
             iStep := 9000;
         END_IF
     END_IF
@@ -630,8 +601,7 @@ CASE iStep OF
     8000: (* done *)
         q_xDone := TRUE;
         IF q_asResult[iResultIndex] = '' THEN
-            q_asResult[iResultIndex] := 'Success';
-            iResultIndex := iResultIndex +1;
+            M_LogEvent(sMessage := 'Success', eSeverity := TcEventSeverity.Info);
 
         END_IF
         IF  i_xExecute = FALSE THEN
@@ -658,7 +628,7 @@ aiSteps[iStepIndex]:=iStep;
 q_xInitComplete := xInitComplete;
 
 IF iStepIndex >256 THEN iStepIndex:=1; END_IF
-IF iResultIndex >60 THEN iResultIndex:=1; END_IF]]></ST>
+IF iResultIndex > c_ResultSize THEN iResultIndex:=1; END_IF]]></ST>
     </Implementation>
     <Action Name="A_ClearTransaction" Id="{9624f8bf-c066-4c35-9c26-749bd9f5609e}">
       <Implementation>
@@ -670,6 +640,36 @@ IF iResultIndex >60 THEN iResultIndex:=1; END_IF]]></ST>
         <ST><![CDATA[]]></ST>
       </Implementation>
     </Action>
+    <Method Name="M_LogEvent" Id="{2f9955b0-c141-4afb-afff-bdcefbaffaca}">
+      <Declaration><![CDATA[METHOD M_LogEvent
+VAR_INPUT
+    sMessage	: STRING(255);			(* Event text *)
+    eSeverity	: TcEventSeverity;		(* Event severity for the diagnostics consumers *)
+END_VAR
+VAR
+    sJson		: STRING(255);			(* Structured attributes attached to the event *)
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[(* Records an event in the API result history and reports it to the shared logger *)
+
+(* API result data: rolling history of results, kept for the consumers of q_asResult *)
+IF iResultIndex > c_ResultSize THEN
+    iResultIndex := 1;
+END_IF
+q_asResult[iResultIndex] := sMessage;
+iResultIndex := iResultIndex + 1;
+
+(* Diagnostics: emit through the project logger. Repeats of the same text (polling
+   loops and retried transactions) are suppressed so consumers see the transitions. *)
+IF (sMessage <> sLastLogMessage) OR (eSeverity <> eLastLogSeverity) THEN
+    sLastLogMessage := sMessage;
+    eLastLogSeverity := eSeverity;
+    sJson := CONCAT('{"step":', CONCAT(INT_TO_STRING(iStep), '}'));
+    fbLogger(sMsg := sMessage, eSevr := eSeverity, sJson := sJson);
+END_IF]]></ST>
+      </Implementation>
+    </Method>
     <Method Name="Reset" Id="{92a7a0af-2f71-4cf3-9ceb-afc8e6ce0827}">
       <Declaration><![CDATA[METHOD Reset
 VAR_INPUT
