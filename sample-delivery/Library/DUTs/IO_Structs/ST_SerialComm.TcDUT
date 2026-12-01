@@ -1,14 +1,63 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <DUT Name="ST_SerialComm" Id="{fed95a95-3650-44fe-8adb-d3d5141c49e1}">
-    <Declaration><![CDATA[// Generic serial comm necessities
+    <Declaration><![CDATA[(*
+    Purpose: the complete interface of one serial port driven by a Beckhoff
+    EL6002 / EP6002-0002 terminal in 22-byte mode. It bundles the terminal's
+    input and output process images with the two Tc2_SerialCom ComBuffers that
+    SendString / ReceiveString / ClearComBuffer operate on, so one physical
+    serial channel - its hardware image and its software buffers - is
+    described, linked and handed around as a single structure.
+
+    Usage: instantiated as a private member of a device function block, one
+    instance per serial channel: stSensSerial (Sensirion flow meter) and
+    stViciSerial (VICI valve bus) in FB_SelectorM3, stSerial1 / stSerial2 in
+    FB_PressureControlModule. The structure is internal - its members carry no
+    pytmc pragma and nothing in it is published to EPICS - so it is never an
+    operator interface. Two kinds of consumer share one instance:
+      - FB_SerialCommWrapper owns the channel's SerialLineControl and hands it
+        ADR(stComIn) / ADR(stComOut) plus the two buffers, so it is the only
+        POU that exchanges bytes with the terminal. It is serviced once per
+        SerialComm task cycle from the device block's SerialComm() action
+        (called from program SerialTxRx).
+      - The device transaction blocks (FB_SensirionTransaction and
+        FB_ViciTransaction, driven through FB_SensirionDriver / FB_ViciDriver)
+        own the protocol: they clear both buffers, queue the request string in
+        TxBuffer and read the reply out of RxBuffer. They receive the buffers
+        by reference (iq_stSerialRXBuffer / iq_stSerialTXBuffer) and never
+        touch stComIn / stComOut.
+
+    stComIn / stComOut are AT %I* / AT %Q* placeholders, not fixed addresses:
+    the real terminal channel is bound by the TcLinkTo attribute on the owning
+    global instance in the deployment project (GVL_SDS in plc-scirix
+    sds-m101/sds-m102/sds-m103 and in lcls-plc-xcs-sample-delivery). An
+    instance that is missing from that TcLinkTo list therefore runs with dead
+    I/O, so every ST_SerialComm instance must be linked there.
+
+    Objectives:
+    - Keep both halves of a serial port - vendor process image and the
+      Tc2_SerialCom buffers - in one named structure, so a device block needs
+      one member to own one port.
+    - Pass the process images to SerialLineControl unchanged; these members
+      are raw terminal I/O and must never be scaled or interpreted in place.
+    - State at every member what it holds, who writes it and what unit it
+      carries (or that it has none), so no consumer has to reverse-engineer
+      the buffer plumbing.
+
+    History:
+    Before 2023-05-19 - already present in the initial commit of this
+    repository (746deac), carrying only a one-line note.
+    2026-12-01 - added this header and a meaning/units comment on every member;
+    documentation only, no member, type or attribute changed (convention
+    conv_321640e095c0, audit finding #1398).
+*)
 TYPE ST_SerialComm :
 STRUCT
-    RxBuffer    :   ComBuffer;
-    TxBuffer    :   ComBuffer;
+    RxBuffer    :   ComBuffer; // Receive buffer for this channel (Tc2_SerialCom ComBuffer, buffer size owned by the library, no unit). SerialLineControl appends the bytes the terminal receives; the device transaction block reads complete reply strings out of it through iq_stSerialRXBuffer and clears it before each new transaction.
+    TxBuffer    :   ComBuffer; // Transmit buffer for this channel (Tc2_SerialCom ComBuffer, buffer size owned by the library, no unit). The device transaction block queues the request string here through iq_stSerialTXBuffer; SerialLineControl hands the queued bytes out to the terminal; the buffer is cleared again at the start of the next transaction.
 
-    stComIn		AT %I*	:	EL6inData22B (*KL6inData22B*);
-    stComOut	AT %Q*	:	EL6outData22B (*KL6outData22B*);
+    stComIn		AT %I*	:	EL6inData22B (*KL6inData22B*); // Raw vendor input process image of the channel: terminal Status byte plus 22 received data bytes (D[0..21]). Written only by SerialLineControl; raw vendor bits, no scaling and no engineering units.
+    stComOut	AT %Q*	:	EL6outData22B (*KL6outData22B*); // Raw vendor output process image of the channel: terminal Ctrl byte plus 22 transmit data bytes (D[0..21]). Written only by SerialLineControl; raw vendor bits, no scaling and no engineering units.
 END_STRUCT
 END_TYPE
 ]]></Declaration>
