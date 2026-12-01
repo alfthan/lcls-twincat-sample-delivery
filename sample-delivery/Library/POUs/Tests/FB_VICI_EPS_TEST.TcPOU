@@ -2,211 +2,939 @@
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_VICI_EPS_TEST" Id="{9e7a45ca-c992-443a-af30-6d6586b9a3e1}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_VICI_EPS_TEST EXTENDS FB_TestSuite
-VAR_INPUT
-END_VAR
-VAR_OUTPUT
+(*
+    FB_VICI_EPS_TEST - unit tests for FB_VICI_EPS_LOGIC.
+
+    PURPOSE
+        Exercises FB_VICI_EPS_LOGIC in isolation: the per-port EPS evaluation
+        (UNLOCKED / LOCKED / ACTIVE), the external lock signal of the previously
+        active port, the all-ports-locked flag and the time-limited override.
+
+    USAGE
+        Instanced from PRG_TEST and run through TcUnit; each test method is one
+        TcUnit test. Every stimulus is held for K_TEST_CYCLES PLC cycles (a FOR
+        loop that calls the FB under test once per cycle) before the outputs are
+        asserted, so the per-cycle state of the FB (re-evaluated EPS flags,
+        latched lock signal, override timer) is exercised over time instead of
+        being sampled after a single call. Each loop counts how many of those
+        cycles reported the expected value and compares that count against
+        K_TEST_CYCLES, so a value that flickers in the middle of the run fails
+        the test. Tests that need wall-clock time (the override auto-reset TON)
+        run as multi-cycle tests and keep the FBs and the timer they use on this
+        suite instance.
+
+        Both transition shapes are covered explicitly:
+          - single-cycle: the expected value is already reported on the first
+            cycle after the stimulus (TestSingleCycleExpectPortStatusUpdated,
+            and the recover phase of TestAllPortsLocked...),
+          - multi-cycle: the value must hold for every cycle of the stimulus, or
+            may only change once the override timer expired
+            (TestLockSignalLatchedUntilPortRecovers,
+            TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires).
+
+    HISTORY
+        2026-12-01 / Scirix Agent
+            Every test now drives the FB under test for K_TEST_CYCLES cycles per
+            stimulus and counts the cycles that reported the expected value.
+            Added the single-cycle test and the multi-cycle lock-signal latch
+            test, and made the override timer test assert both that a single
+            cycle cannot expire the override and that the timer does expire
+            (audit finding #1459, convention conv_3546ae07c78f).
+*)
+VAR CONSTANT
+    // PLC cycles each stimulus is held before the outputs are asserted.
+    K_TEST_CYCLES : INT := 5;
+    // Bit of DUT_EPS.nFlags that carries the EPS flag of one port.
+    K_EPS_PORT_BIT : BYTE := 0;
+    // Override auto-reset time used by the override timer test.
+    K_OVERRIDE_RESET_TIME : TIME := T#100MS;
+    // Upper bound on the override timer test: the override must auto-reset
+    // within this time, otherwise the test fails instead of waiting.
+    K_OVERRIDE_TEST_TIMEOUT : TIME := T#10S;
 END_VAR
 VAR
-
-// TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires FBs
-// These Fbs need to be defined outside of Test for Timers To Function Correcly.
-
-    fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
-    fbEPS : FB_EPS;
-    bAllPortsLocked : BOOL;
-    iReqNewPort : INT := 1;
-    iNumPorts: INT := 4;
-    bExternalSignal: BOOL;
-    bOverride : BOOL := FALSE;
-    fbTestTimer : TON;
-    bTestInit : BOOL := TRUE;
-
-
+    (*
+        Vars used by the override timer test, which runs over several PLC
+        cycles: FBs and timers that must keep their state between cycles are
+        defined on the suite instance, not inside a test method.
+    *)
+    fbViciEPS : FB_VICI_EPS_LOGIC;         // FB under test.
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS; // EPS state of the four ports.
+    fbEPS : FB_EPS;                        // Writes the EPS flags of one port.
+    bAllPortsLocked : BOOL;                // Output of the FB under test.
+    iNewPort : INT := 1;                   // Output of the FB under test.
+    iNumPorts : INT := 4;                  // Ports of the valve head under test.
+    bExternalSignal : BOOL;                // Output of the FB under test.
+    bOverride : BOOL := FALSE;             // Manual override, cleared when FALSE.
+    fbTestTimer : TON;                     // Bounds the override timer test.
+    bTestInit : BOOL := TRUE;              // TRUE until the timer test is set up.
+    iOverrideCycles : INT;                 // Cycles the override stayed enabled.
 END_VAR
+
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[TestRequestEpsNotOkPortExpectNoPortChange();
+      <ST><![CDATA[TestSingleCycleExpectPortStatusUpdated();
+TestLockSignalLatchedUntilPortRecovers();
+TestRequestEpsNotOkPortExpectNoPortChange();
 TestActivePortBecomesLockedExpectExternalSignalSetTrue();
 TestAllPortsLockedExpectbAllPortsLockedToBeTrue();
 TestEpsPortStatusChangeExpectPortStatusToChange();
 TestLockedPortMovesWithOverrideExpectPortToMove();
 TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires();
+
 ]]></ST>
     </Implementation>
-    <Method Name="TestActivePortBecomesLockedExpectExternalSignalSetTrue" Id="{410125a3-8cc0-4ee9-90f5-443f51d6ea3e}">
-      <Declaration><![CDATA[METHOD TestActivePortBecomesLockedExpectExternalSignalSetTrue :  REFERENCE TO FB_Test
-VAR
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
-    fbViciEPS : FB_VICI_EPS_LOGIC;
-    fbEPS : FB_EPS;
+    <Method Name="TestSingleCycleExpectPortStatusUpdated" Id="{5f0c2b41-7d18-4c6a-9a3e-0d51c8b27f14}">
+      <Declaration><![CDATA[METHOD TestSingleCycleExpectPortStatusUpdated : REFERENCE TO FB_Test
+(*
+    TestSingleCycleExpectPortStatusUpdated - FB_VICI_EPS_LOGIC derives the port
+    status from the EPS flags on every call, so a single PLC cycle must already
+    report the new state. This is the single-cycle counterpart of the
+    multi-cycle tests below.
 
-    bAllPortsLocked : BOOL;
-    bExternalSignal : BOOL;
-    iReqNewPort : INT;
-    iNumPorts :INT := 4;
-    bOverride : BOOL := FALSE;
+    History: 2026-12-01 / Scirix Agent - created (audit #1459,
+             convention conv_3546ae07c78f).
+*)
+VAR
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS; // EPS state of the four ports.
+    fbViciEPS : FB_VICI_EPS_LOGIC;         // FB under test.
+    fbEPS : FB_EPS;                        // Writes the EPS flags of one port.
+    bAllPortsLocked : BOOL;                // Output of the FB under test.
+    bExternalSignal : BOOL;                // Output of the FB under test.
+    iNewPort : INT := 1;                   // Output of the FB under test.
+    iNumPorts : INT := 4;                  // Ports of the valve head under test.
+    bOverride : BOOL := FALSE;             // Override is disabled in this test.
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestSingleCycleExpectPortStatusUpdated');
+
+// EPS: port 1 locked, ports 2..4 healthy.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+fbEPS(eps := aEPS[2].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[3].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[4].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+
+iNewPort := 1;
+
+// Exactly one cycle, no cycle advance on purpose: the transition must be
+// complete within the first cycle.
+fbViciEPS(
+    aPortEPS := aEPS,
+    iReqPort := 2,
+    iPrevPort := iNewPort,
+    bOverride := bOverride,
+    iNumPorts := iNumPorts,
+    bExternalLockSignal => bExternalSignal,
+    bAllPortsLocked => bAllPortsLocked,
+    iNewPortPos => iNewPort
+);
+
+AssertEquals_INT(
+    Expected := 2,
+    Actual := iNewPort,
+    Message := 'VICI EPS DID NOT ACCEPT THE HEALTHY PORT IN ONE CYCLE'
+);
+AssertEquals_INT(
+    Expected := E_VICI_EPS_PORT_STATUS.ACTIVE,
+    Actual := aEPS[2].ePortStatus,
+    Message := 'PORT 2: NOT ACTIVE AFTER ONE CYCLE'
+);
+AssertEquals_INT(
+    Expected := E_VICI_EPS_PORT_STATUS.LOCKED,
+    Actual := aEPS[1].ePortStatus,
+    Message := 'PORT 1: NOT LOCKED AFTER ONE CYCLE'
+);
+AssertEquals_BOOL(
+    Expected := FALSE,
+    Actual := bAllPortsLocked,
+    Message := 'bAllPortsLocked: SET WHILE ONLY ONE PORT IS LOCKED'
+);
+AssertEquals_BOOL(
+    Expected := FALSE,
+    Actual := bExternalSignal,
+    Message := 'bExternalSignal: SET WHILE A HEALTHY PORT IS REQUESTED'
+);
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestLockSignalLatchedUntilPortRecovers" Id="{b7d94e26-3a05-47f8-8c19-62ae5f0b6d38}">
+      <Declaration><![CDATA[METHOD TestLockSignalLatchedUntilPortRecovers : REFERENCE TO FB_Test
+(*
+    TestLockSignalLatchedUntilPortRecovers - bExternalLockSignal is only
+    re-evaluated while the requested port is the previous port. It must stay
+    latched for every cycle of a move away from a locked port, while the caller
+    has not yet adopted the new port as iPrevPort, and clear on the first cycle
+    back on the recovered port. A single cycle cannot show this.
+
+    History: 2026-12-01 / Scirix Agent - created (audit #1459,
+             convention conv_3546ae07c78f).
+*)
+VAR
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS; // EPS state of the four ports.
+    fbViciEPS : FB_VICI_EPS_LOGIC;         // FB under test.
+    fbEPS : FB_EPS;                        // Writes the EPS flags of one port.
+    bAllPortsLocked : BOOL;                // Output of the FB under test.
+    bExternalSignal : BOOL;                // Output of the FB under test.
+    iNewPort : INT := 1;                   // Output of the FB under test.
+    iNumPorts : INT := 4;                  // Ports of the valve head under test.
+    bOverride : BOOL := FALSE;             // Override is disabled in this test.
+    iCycle : INT;                          // Cycle counter of the FOR loops.
+    iHighCycles : INT;                     // Cycles the lock signal was TRUE.
+    iLowCycles : INT;                      // Cycles the lock signal was FALSE.
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestLockSignalLatchedUntilPortRecovers');
+
+// EPS: port 1 locked, ports 2..4 healthy.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+fbEPS(eps := aEPS[2].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[3].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[4].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+
+iNewPort := 1;
+
+// Port 1 is the active and requested port and it is locked: the lock signal
+// must be raised on every single cycle.
+iHighCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF bExternalSignal THEN
+        iHighCycles := iHighCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iHighCycles,
+    Message := 'bExternalSignal: NOT SET ON EVERY CYCLE OF A LOCKED PORT'
+);
+
+// The caller requests another port but keeps iPrevPort at 1, because the move
+// has not been adopted yet. FB_VICI_EPS_LOGIC only re-evaluates the lock
+// signal while iReqPort = iPrevPort, so it must stay latched for every cycle
+// of the move instead of dropping the moment the move is requested.
+iHighCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 2,
+        iPrevPort := 1,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF bExternalSignal THEN
+        iHighCycles := iHighCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iHighCycles,
+    Message := 'bExternalSignal: LATCHED SIGNAL DROPPED WHILE MOVING AWAY'
+);
+AssertEquals_INT(
+    Expected := 2,
+    Actual := iNewPort,
+    Message := 'VICI EPS DID NOT PROPOSE THE NEW PORT WHILE THE OLD ONE IS LOCKED'
+);
+
+// Port 1 recovers and the caller is back on it: the signal must clear on the
+// first cycle and must stay cleared on the cycles that follow.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+
+iLowCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := 1,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF NOT bExternalSignal THEN
+        iLowCycles := iLowCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iLowCycles,
+    Message := 'bExternalSignal: NOT CLEARED AFTER THE PORT RECOVERED'
+);
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRequestEpsNotOkPortExpectNoPortChange" Id="{2deb68af-d1f2-4ae5-8783-ea2517fe3682}">
+      <Declaration><![CDATA[METHOD TestRequestEpsNotOkPortExpectNoPortChange : REFERENCE TO FB_Test
+(*
+    TestRequestEpsNotOkPortExpectNoPortChange - a request for a port whose EPS
+    is not OK must be ignored, and ignored again on every following cycle: the
+    head stays on the last allowed port for as long as the request lasts.
+
+    History: 2026-12-01 / Scirix Agent - rewritten to hold each request for
+             K_TEST_CYCLES cycles (audit #1459, convention conv_3546ae07c78f).
+*)
+VAR
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS; // EPS state of the four ports.
+    fbViciEPS : FB_VICI_EPS_LOGIC;         // FB under test.
+    fbEPS : FB_EPS;                        // Writes the EPS flags of one port.
+    bAllPortsLocked : BOOL;                // Output of the FB under test.
+    bExternalSignal : BOOL;                // Output of the FB under test.
+    iNewPort : INT := 1;                   // Output of the FB under test.
+    iNumPorts : INT := 4;                  // Ports of the valve head under test.
+    bOverride : BOOL := FALSE;             // Override is disabled in this test.
+    iCycle : INT;                          // Cycle counter of the FOR loops.
+    iAllowedCycles : INT;                  // Cycles the allowed port was accepted.
+    iBlockedCycles : INT;                  // Cycles the locked port was refused.
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRequestEpsNotOkPortExpectNoPortChange');
+
+// EPS: port 3 locked, ports 1, 2 and 4 healthy.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[2].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[3].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+fbEPS(eps := aEPS[4].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+
+iNewPort := 1;
+
+// Request the healthy port 1 for several cycles: it must be accepted on every
+// one of them.
+iAllowedCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF iNewPort = 1 THEN
+        iAllowedCycles := iAllowedCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iAllowedCycles,
+    Message := 'VICI EPS DID NOT MOVE TO THE ALLOWED PORT ON EVERY CYCLE'
+);
+
+// Request the locked port 3 for several cycles: the head must not move on any
+// of them and the requested port must report LOCKED every cycle.
+iBlockedCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 3,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF (iNewPort = 1) AND (aEPS[3].ePortStatus = E_VICI_EPS_PORT_STATUS.LOCKED) THEN
+        iBlockedCycles := iBlockedCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := 1,
+    Actual := iNewPort,
+    Message := 'VICI EPS MOVED TO THE BLOCKED PORT'
+);
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iBlockedCycles,
+    Message := 'VICI EPS MOVED TO, OR UNLOCKED, THE BLOCKED PORT'
+);
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestActivePortBecomesLockedExpectExternalSignalSetTrue" Id="{410125a3-8cc0-4ee9-90f5-443f51d6ea3e}">
+      <Declaration><![CDATA[METHOD TestActivePortBecomesLockedExpectExternalSignalSetTrue : REFERENCE TO FB_Test
+(*
+    TestActivePortBecomesLockedExpectExternalSignalSetTrue - while the active
+    port is locked bExternalLockSignal must be TRUE on every cycle, and the
+    override must withdraw it for every cycle it is enabled.
+
+    History: 2026-12-01 / Scirix Agent - rewritten to hold each stimulus for
+             K_TEST_CYCLES cycles and to assert the signal on all of them
+             (audit #1459, convention conv_3546ae07c78f).
+*)
+VAR
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS; // EPS state of the four ports.
+    fbViciEPS : FB_VICI_EPS_LOGIC;         // FB under test.
+    fbEPS : FB_EPS;                        // Writes the EPS flags of one port.
+    bAllPortsLocked : BOOL;                // Output of the FB under test.
+    bExternalSignal : BOOL;                // Output of the FB under test.
+    iNewPort : INT := 1;                   // Output of the FB under test.
+    iNumPorts : INT := 4;                  // Ports of the valve head under test.
+    bOverride : BOOL := FALSE;             // Manual override of the EPS.
+    iCycle : INT;                          // Cycle counter of the FOR loops.
+    iHighCycles : INT;                     // Cycles the lock signal was TRUE.
+    iLowCycles : INT;                      // Cycles the lock signal was FALSE.
 END_VAR
 ]]></Declaration>
       <Implementation>
         <ST><![CDATA[TEST('TestActivePortBecomesLockedExpectExternalSignalSetTrue');
 
-fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
+// All ports healthy: requesting the active port 1 must not raise the signal on
+// any cycle.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[2].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[3].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[4].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
 
-fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+iNewPort := 1;
 
-fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, TRUE);
+iLowCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF NOT bExternalSignal THEN
+        iLowCycles := iLowCycles + 1;
+    END_IF
+END_FOR
 
-fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 1,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-
-AssertEquals_BOOL(
-    Expected:= FALSE ,
-    Actual:= bExternalSignal,
-    Message:= 'bExternalSignal Should be FALSE'
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iLowCycles,
+    Message := 'bExternalSignal: SET WHILE PORT 1 IS HEALTHY'
+);
+AssertEquals_INT(
+    Expected := E_VICI_EPS_PORT_STATUS.ACTIVE,
+    Actual := aEPS[1].ePortStatus,
+    Message := 'PORT 1: NOT ACTIVE'
 );
 
-fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, FALSE);
+// Port 1 becomes locked while it is the active and requested port: the signal
+// must be raised on every cycle.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
 
-fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+iHighCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF bExternalSignal THEN
+        iHighCycles := iHighCycles + 1;
+    END_IF
+END_FOR
 
-fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
-
-
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 1,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-
-AssertEquals_BOOL(
-    Expected:= TRUE ,
-    Actual:= bExternalSignal,
-    Message:= 'bExternalSignal Should be TRUE'
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iHighCycles,
+    Message := 'bExternalSignal: NOT SET WHILE THE ACTIVE PORT IS LOCKED'
+);
+AssertEquals_INT(
+    Expected := E_VICI_EPS_PORT_STATUS.LOCKED,
+    Actual := aEPS[1].ePortStatus,
+    Message := 'PORT 1: NOT LOCKED'
 );
 
-// CHECK OVERRIDE
+// Override enabled: the caller may stay on the locked port and the signal must
+// be withdrawn for every cycle of the override.
 bOverride := TRUE;
 
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 1,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
+iLowCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF NOT bExternalSignal THEN
+        iLowCycles := iLowCycles + 1;
+    END_IF
+END_FOR
 
-
-AssertEquals_BOOL(
-    Expected:= FALSE ,
-    Actual:= bExternalSignal,
-    Message:= 'bExternalSignal Should be FALSE'
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iLowCycles,
+    Message := 'bExternalSignal: SET WHILE THE OVERRIDE IS ENABLED'
 );
 
-TEST_FINISHED();]]></ST>
+// Override disabled again: the signal must be raised on the first cycle and
+// hold for the following cycles.
+bOverride := FALSE;
+
+iHighCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF bExternalSignal THEN
+        iHighCycles := iHighCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iHighCycles,
+    Message := 'bExternalSignal: NOT RAISED AGAIN AFTER THE OVERRIDE WAS OFF'
+);
+
+TEST_FINISHED();
+]]></ST>
       </Implementation>
     </Method>
     <Method Name="TestAllPortsLockedExpectbAllPortsLockedToBeTrue" Id="{d7534117-3ba8-42eb-8609-ee403d58a03b}">
-      <Declaration><![CDATA[METHOD TestAllPortsLockedExpectbAllPortsLockedToBeTrue :  REFERENCE TO FB_Test
-VAR_INPUT
-END_VAR
+      <Declaration><![CDATA[METHOD TestAllPortsLockedExpectbAllPortsLockedToBeTrue : REFERENCE TO FB_Test
+(*
+    TestAllPortsLockedExpectbAllPortsLockedToBeTrue - bAllPortsLocked must be
+    TRUE on every cycle while all ports are locked, and must clear on the first
+    cycle after a single port recovers (a single-cycle transition).
+
+    History: 2026-12-01 / Scirix Agent - rewritten to hold each stimulus for
+             K_TEST_CYCLES cycles and to assert the flag on all of them
+             (audit #1459, convention conv_3546ae07c78f).
+*)
 VAR
-    fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
-
-    fbEPS : FB_EPS;
-
-    bAllPortsLocked : BOOL;
-    iReqNewPort : INT;
-    iNumPorts: INT := 4;
-    bExternalSignal: BOOL;
-    bOverride : BOOL := FALSE;
-END_VAR]]></Declaration>
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS; // EPS state of the four ports.
+    fbViciEPS : FB_VICI_EPS_LOGIC;         // FB under test.
+    fbEPS : FB_EPS;                        // Writes the EPS flags of one port.
+    bAllPortsLocked : BOOL;                // Output of the FB under test.
+    bExternalSignal : BOOL;                // Output of the FB under test.
+    iNewPort : INT := 1;                   // Output of the FB under test.
+    iNumPorts : INT := 4;                  // Ports of the valve head under test.
+    bOverride : BOOL := FALSE;             // Override is disabled in this test.
+    iCycle : INT;                          // Cycle counter of the FOR loops.
+    iLockedCycles : INT;                   // Cycles bAllPortsLocked was TRUE.
+    iNotLockedCycles : INT;                // Cycles bAllPortsLocked was FALSE.
+END_VAR
+]]></Declaration>
       <Implementation>
         <ST><![CDATA[TEST('TestAllPortsLockedExpectbAllPortsLockedToBeTrue');
-fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
 
-fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
+// Every port locked: the flag must be TRUE on every cycle.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+fbEPS(eps := aEPS[2].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+fbEPS(eps := aEPS[3].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+fbEPS(eps := aEPS[4].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
 
-fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, TRUE);
+iNewPort := 1;
 
-fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
+iLockedCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF bAllPortsLocked THEN
+        iLockedCycles := iLockedCycles + 1;
+    END_IF
+END_FOR
 
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 1,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iLockedCycles,
+    Message := 'bAllPortsLocked: NOT TRUE ON EVERY CYCLE OF ALL PORTS LOCKED'
+);
 AssertEquals_BOOL(
-    Expected:= FALSE ,
-    Actual:= bAllPortsLocked,
-    Message:= 'ALL PORTS ARE LOCKED'
+    Expected := TRUE,
+    Actual := bAllPortsLocked,
+    Message := 'bAllPortsLocked: NOT TRUE WHILE ALL PORTS ARE LOCKED'
 );
 
-fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, FALSE);
+// A single port recovering must clear the flag on the very next cycle and keep
+// it cleared afterwards.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[2].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[3].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[4].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
 
-fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, FALSE);
+iNotLockedCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF NOT bAllPortsLocked THEN
+        iNotLockedCycles := iNotLockedCycles + 1;
+    END_IF
+END_FOR
 
-fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, FALSE);
-
-fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, FALSE);
-
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 1,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iNotLockedCycles,
+    Message := 'bAllPortsLocked: NOT CLEARED ON EVERY CYCLE AFTER A RECOVERY'
+);
 AssertEquals_BOOL(
-    Expected:= TRUE ,
-    Actual:= bAllPortsLocked,
-    Message:= 'ALL PORTS ARE NOT LOCKED'
+    Expected := FALSE,
+    Actual := bAllPortsLocked,
+    Message := 'bAllPortsLocked: SET AFTER A PORT RECOVERED'
 );
 
-TEST_FINISHED();]]></ST>
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestEpsPortStatusChangeExpectPortStatusToChange" Id="{89ca8612-4d1a-4a67-a4ac-7c1f417d6511}">
+      <Declaration><![CDATA[METHOD TestEpsPortStatusChangeExpectPortStatusToChange : REFERENCE TO FB_Test
+(*
+    TestEpsPortStatusChangeExpectPortStatusToChange - one port is driven through
+    ACTIVE, UNLOCKED and LOCKED and its status must be reported on every cycle
+    of each phase, so a status that only happens to be right after the last
+    call cannot pass the test.
+
+    History: 2026-12-01 / Scirix Agent - rewritten to hold each phase for
+             K_TEST_CYCLES cycles (audit #1459, convention conv_3546ae07c78f).
+*)
+VAR
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS; // EPS state of the four ports.
+    fbViciEPS : FB_VICI_EPS_LOGIC;         // FB under test.
+    fbEPS : FB_EPS;                        // Writes the EPS flags of one port.
+    bAllPortsLocked : BOOL;                // Output of the FB under test.
+    bExternalSignal : BOOL;                // Output of the FB under test.
+    iNewPort : INT := 1;                   // Output of the FB under test.
+    iNumPorts : INT := 4;                  // Ports of the valve head under test.
+    bOverride : BOOL := FALSE;             // Override is disabled in this test.
+    iCycle : INT;                          // Cycle counter of the FOR loops.
+    iActiveCycles : INT;                   // Cycles port 1 reported ACTIVE.
+    iUnlockedCycles : INT;                 // Cycles port 1 reported UNLOCKED.
+    iLockedCycles : INT;                   // Cycles port 1 reported LOCKED.
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestEpsPortStatusChangeExpectPortStatusToChange');
+
+// All ports healthy and port 1 requested: ACTIVE on every cycle.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[2].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[3].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[4].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+
+iNewPort := 1;
+
+iActiveCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF aEPS[1].ePortStatus = E_VICI_EPS_PORT_STATUS.ACTIVE THEN
+        iActiveCycles := iActiveCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iActiveCycles,
+    Message := 'PORT 1: NOT ACTIVE ON EVERY CYCLE'
+);
+
+// Port 1 is no longer requested: UNLOCKED on every cycle.
+iUnlockedCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 2,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF aEPS[1].ePortStatus = E_VICI_EPS_PORT_STATUS.UNLOCKED THEN
+        iUnlockedCycles := iUnlockedCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iUnlockedCycles,
+    Message := 'PORT 1: NOT IN THE UNLOCKED STATE ON EVERY CYCLE'
+);
+
+// The EPS of port 1 drops while port 2 is requested: LOCKED on every cycle.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+
+iLockedCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 2,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF aEPS[1].ePortStatus = E_VICI_EPS_PORT_STATUS.LOCKED THEN
+        iLockedCycles := iLockedCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iLockedCycles,
+    Message := 'PORT 1: NOT IN THE LOCKED STATE ON EVERY CYCLE'
+);
+AssertEquals_INT(
+    Expected := 2,
+    Actual := iNewPort,
+    Message := 'VICI EPS DID NOT STAY ON THE HEALTHY PORT'
+);
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestLockedPortMovesWithOverrideExpectPortToMove" Id="{6a29d7d9-78d4-48e7-80e2-1bedbd3bcb74}">
+      <Declaration><![CDATA[METHOD TestLockedPortMovesWithOverrideExpectPortToMove : REFERENCE TO FB_Test
+(*
+    TestLockedPortMovesWithOverrideExpectPortToMove - a locked port is refused
+    on every cycle until the override is enabled, and is then accepted on every
+    cycle the override lasts.
+
+    History: 2026-12-01 / Scirix Agent - rewritten to hold each request for
+             K_TEST_CYCLES cycles (audit #1459, convention conv_3546ae07c78f).
+*)
+VAR
+    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS; // EPS state of the four ports.
+    fbViciEPS : FB_VICI_EPS_LOGIC;         // FB under test.
+    fbEPS : FB_EPS;                        // Writes the EPS flags of one port.
+    bAllPortsLocked : BOOL;                // Output of the FB under test.
+    bExternalSignal : BOOL;                // Output of the FB under test.
+    iNewPort : INT := 1;                   // Output of the FB under test.
+    iNumPorts : INT := 4;                  // Ports of the valve head under test.
+    bOverride : BOOL := FALSE;             // Manual override of the EPS.
+    iCycle : INT;                          // Cycle counter of the FOR loops.
+    iAllowedCycles : INT;                  // Cycles the allowed port was accepted.
+    iBlockedCycles : INT;                  // Cycles the locked port was refused.
+    iOverrideCycles : INT;                 // Cycles the override was accepted.
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestLockedPortMovesWithOverrideExpectPortToMove');
+
+// EPS: port 3 locked, ports 1, 2 and 4 healthy.
+fbEPS(eps := aEPS[1].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[2].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+fbEPS(eps := aEPS[3].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+fbEPS(eps := aEPS[4].stEPS);
+fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+
+iNewPort := 1;
+
+// Request the allowed port 1 for several cycles: accepted on every cycle.
+iAllowedCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 1,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF iNewPort = 1 THEN
+        iAllowedCycles := iAllowedCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iAllowedCycles,
+    Message := 'VICI EPS DID NOT MOVE TO THE ALLOWED PORT ON EVERY CYCLE'
+);
+
+// Request the locked port 3 without the override: refused on every cycle.
+iBlockedCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 3,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF iNewPort = 1 THEN
+        iBlockedCycles := iBlockedCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := 1,
+    Actual := iNewPort,
+    Message := 'VICI EPS MOVED TO A LOCKED PORT WITHOUT THE OVERRIDE'
+);
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iBlockedCycles,
+    Message := 'VICI EPS MOVED TO A LOCKED PORT WITHOUT THE OVERRIDE'
+);
+
+// The override is enabled: the move is accepted on every cycle it lasts, and
+// the locked port reports ACTIVE because it is being used.
+bOverride := TRUE;
+
+iOverrideCycles := 0;
+FOR iCycle := 1 TO K_TEST_CYCLES DO
+    fbViciEPS(
+        aPortEPS := aEPS,
+        iReqPort := 3,
+        iPrevPort := iNewPort,
+        bOverride := bOverride,
+        iNumPorts := iNumPorts,
+        bExternalLockSignal => bExternalSignal,
+        bAllPortsLocked => bAllPortsLocked,
+        iNewPortPos => iNewPort
+    );
+    IF (iNewPort = 3) AND (aEPS[3].ePortStatus = E_VICI_EPS_PORT_STATUS.ACTIVE) THEN
+        iOverrideCycles := iOverrideCycles + 1;
+    END_IF
+END_FOR
+
+AssertEquals_INT(
+    Expected := 3,
+    Actual := iNewPort,
+    Message := 'VICI EPS OVERRIDE FAILED'
+);
+AssertEquals_INT(
+    Expected := K_TEST_CYCLES,
+    Actual := iOverrideCycles,
+    Message := 'VICI EPS OVERRIDE FAILED'
+);
+
+// Leave the override disabled for the tests that follow.
+bOverride := FALSE;
+
+TEST_FINISHED();
+]]></ST>
       </Implementation>
     </Method>
     <Method Name="TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires" Id="{70436f93-bf6a-4c8b-9cd1-51dbe5145d78}">
-      <Declaration><![CDATA[METHOD TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires : REFERENCE TO FB_TEST
+      <Declaration><![CDATA[METHOD TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires : REFERENCE TO FB_Test
+(*
+    TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires - the override
+    is honoured for a limited time only. It must survive the first cycle (a
+    single cycle cannot expire a TON), stay enabled over many cycles, and then
+    be auto-reset without any user action, after which the locked port is
+    protected again on that very cycle.
+
+    Uses the FBs, the port array and the test timer declared on the test suite,
+    because this test spans several PLC cycles.
+
+    History: 2026-12-01 / Scirix Agent - rewritten as an explicit single-
+             versus multi-cycle test with a bounded wait (audit #1459,
+             convention conv_3546ae07c78f).
+*)
 VAR_INPUT
 END_VAR
 ]]></Declaration>
@@ -214,299 +942,99 @@ END_VAR
         <ST><![CDATA[TEST('TestEnableOverrideExpectOverrideToAutoRestAfterTimerExpires');
 
 IF bTestInit THEN
-    fbEPS(eps:=aEPS[1].stEPS);
-    fbEPS.setBit(0, FALSE);
+    // EPS: port 1 locked, ports 2..4 healthy.
+    fbEPS(eps := aEPS[1].stEPS);
+    fbEPS.setBit(K_EPS_PORT_BIT, FALSE);
+    fbEPS(eps := aEPS[2].stEPS);
+    fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+    fbEPS(eps := aEPS[3].stEPS);
+    fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
+    fbEPS(eps := aEPS[4].stEPS);
+    fbEPS.setBit(K_EPS_PORT_BIT, TRUE);
 
-    fbEPS(eps:=aEPS[2].stEPS);
-    fbEPS.setBit(0, FALSE);
+    // The override expires after K_OVERRIDE_RESET_TIME.
+    fbViciEPS.M_SET_OVERRIDE_RESET_TIME(tNewTime := K_OVERRIDE_RESET_TIME);
 
-    fbEPS(eps:=aEPS[3].stEPS);
-    fbEPS.setBit(0, FALSE);
-
-    fbEPS(eps:=aEPS[4].stEPS);
-    fbEPS.setBit(0, TRUE);
-
-    fbViciEPS.M_SET_OVERRIDE_RESET_TIME(tNewTime:=T#100ms);
-    fbTestTimer.PT := T#500ms;
-    fbTestTimer.IN := TRUE;
-
-    // Enable Override
+    // Enable the override and request the locked port 1.
     bOverride := TRUE;
-
-    // Move To Locked Port
-    iReqNewPort := 1;
-
-    fbViciEPS(aPortEPS := aEPS,
-    iReqPort := iReqNewPort,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-    AssertEquals_INT(
-    Expected:= E_VICI_EPS_PORT_STATUS.ACTIVE ,
-    Actual:= aEPS[1].ePortStatus,
-    Message:= 'PORT 1: NOT ACTIVE'
-    );
+    iNewPort := 1;
+    iOverrideCycles := 0;
 
     bTestInit := FALSE;
-
 END_IF
 
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := iReqNewPort,
-    iPrevPort := iReqNewPort,
+// Exactly one call of the FB under test per PLC cycle, like the surrounding
+// program does it.
+fbViciEPS(
+    aPortEPS := aEPS,
+    iReqPort := iNewPort,
+    iPrevPort := iNewPort,
     bOverride := bOverride,
     iNumPorts := iNumPorts,
     bExternalLockSignal => bExternalSignal,
     bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
+    iNewPortPos => iNewPort
+);
 
-IF  NOT bOverride OR fbTestTimer.Q THEN
+IF bOverride THEN
+    iOverrideCycles := iOverrideCycles + 1;
 
-    // Test if bOverride Reset.
-    AssertEquals_BOOL(
-    Expected:= FALSE ,
-    Actual:= bOverride,
-    Message:= 'bOverride was Not Reset');
-
-    // TRY Blocked Move after override reset.
-    iReqNewPort := 1;
-
-    fbViciEPS(aPortEPS := aEPS,
-    iReqPort := iReqNewPort,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
+    // While the override is enabled the locked port may be used, so it must
+    // report ACTIVE on every cycle of the override.
     AssertEquals_INT(
-    Expected:= E_VICI_EPS_PORT_STATUS.LOCKED ,
-    Actual:= aEPS[1].ePortStatus,
-    Message:= 'PORT 1: IS ACTIVE'
+        Expected := E_VICI_EPS_PORT_STATUS.ACTIVE,
+        Actual := aEPS[1].ePortStatus,
+        Message := 'PORT 1: NOT ACTIVE WHILE THE OVERRIDE IS ENABLED'
+    );
+
+    // Single-cycle check: a TON driven override cannot expire within the first
+    // cycle, so it must still be enabled at the end of the first cycle.
+    IF iOverrideCycles = 1 THEN
+        AssertEquals_BOOL(
+            Expected := TRUE,
+            Actual := bOverride,
+            Message := 'OVERRIDE WAS RESET WITHIN ONE CYCLE'
+        );
+    END_IF
+END_IF
+
+// Bound the wait: the override must reset itself well within this time.
+fbTestTimer(IN := bOverride, PT := K_OVERRIDE_TEST_TIMEOUT);
+
+IF NOT bOverride THEN
+    // Multi-cycle transition finished: the override auto-reset itself, so the
+    // locked port is protected again on this very cycle.
+    AssertEquals_INT(
+        Expected := 1,
+        Actual := iNewPort,
+        Message := 'VICI EPS MOVED OFF THE LOCKED PORT AFTER THE OVERRIDE RESET'
+    );
+    AssertEquals_INT(
+        Expected := E_VICI_EPS_PORT_STATUS.LOCKED,
+        Actual := aEPS[1].ePortStatus,
+        Message := 'PORT 1: STILL ACTIVE AFTER THE OVERRIDE WAS RESET'
+    );
+    AssertEquals_BOOL(
+        Expected := TRUE,
+        Actual := bExternalSignal,
+        Message := 'bExternalSignal: NOT SET AFTER THE OVERRIDE WAS RESET'
     );
 
     TEST_FINISHED();
+    bTestInit := TRUE;
+    fbTestTimer(IN := FALSE);
+ELSIF fbTestTimer.Q THEN
+    // The override never expired: fail the test instead of waiting forever.
+    AssertEquals_BOOL(
+        Expected := FALSE,
+        Actual := bOverride,
+        Message := 'OVERRIDE WAS NOT AUTO-RESET WITHIN THE TEST TIMEOUT'
+    );
+
+    TEST_FINISHED();
+    bTestInit := TRUE;
 END_IF
 ]]></ST>
-      </Implementation>
-    </Method>
-    <Method Name="TestEpsPortStatusChangeExpectPortStatusToChange" Id="{89ca8612-4d1a-4a67-a4ac-7c1f417d6511}">
-      <Declaration><![CDATA[METHOD TestEpsPortStatusChangeExpectPortStatusToChange :  REFERENCE TO FB_Test
-VAR_INPUT
-END_VAR
-VAR
-    fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
-
-    fbEPS : FB_EPS;
-
-    bAllPortsLocked : BOOL;
-    iReqNewPort : INT := 1;
-    iNumPorts: INT := 4;
-    bExternalSignal: BOOL;
-    bOverride : BOOL := FALSE;
-END_VAR
-]]></Declaration>
-      <Implementation>
-        <ST><![CDATA[TEST('TestEpsPortStatusChangeExpectPortStatusToChange');
-fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
-
-// MAKE PORT 1 ACTIVE
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 1,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-AssertEquals_INT(
-    Expected:= E_VICI_EPS_PORT_STATUS.ACTIVE ,
-    Actual:= aEPS[1].ePortStatus,
-    Message:= 'PORT 1: NOT ACTIVE'
-);
-
-// MAKE PORT 1 UNLOCKED
-
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 2,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-AssertEquals_INT(
-    Expected:= E_VICI_EPS_PORT_STATUS.UNLOCKED ,
-    Actual:= aEPS[1].ePortStatus,
-    Message:= 'PORT 1: NOT IN UNLOCKED STATE'
-);
-
-// MAKE PORT 1 LOCKED
-fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, FALSE);
-
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 2,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-AssertEquals_INT(
-    Expected:= E_VICI_EPS_PORT_STATUS.LOCKED ,
-    Actual:= aEPS[1].ePortStatus,
-    Message:= 'PORT 1: NOT IN LOCKED STATE'
-);
-
-TEST_FINISHED();]]></ST>
-      </Implementation>
-    </Method>
-    <Method Name="TestLockedPortMovesWithOverrideExpectPortToMove" Id="{6a29d7d9-78d4-48e7-80e2-1bedbd3bcb74}">
-      <Declaration><![CDATA[METHOD TestLockedPortMovesWithOverrideExpectPortToMove :  REFERENCE TO FB_Test
-VAR_INPUT
-END_VAR
-VAR
-    fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
-
-    fbEPS : FB_EPS;
-    bAllPortsLocked : BOOL;
-    iReqNewPort : INT;
-    iNumPorts : INT := 4;
-    bExternalSignal: BOOL;
-    bOverride : BOOL := FALSE;
-
-    fbTestTimer : TON;
-    iCount : INT := 0;
-END_VAR]]></Declaration>
-      <Implementation>
-        <ST><![CDATA[TEST('TestLockedPortMovesWithOverrideExpectPortToMove');
-fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, FALSE);
-
-fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
-
-// REQUEST PORT 1
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 1,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-AssertEquals_INT(Expected:= 1 ,
-    Actual:= iReqNewPort,
-    Message:= 'VICI EPS DID NOT MOVE TO ALLOWED PORT');
-
-// REQUEST PORT 3 w/ Override
-
-bOverride := TRUE;
-
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 3,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-AssertEquals_INT(Expected:= 3 ,
-    Actual:= iReqNewPort,
-    Message:= 'VICI EPS OVERRIDE FAILED');
-
-TEST_FINISHED();]]></ST>
-      </Implementation>
-    </Method>
-    <Method Name="TestRequestEpsNotOkPortExpectNoPortChange" Id="{2deb68af-d1f2-4ae5-8783-ea2517fe3682}">
-      <Declaration><![CDATA[METHOD TestRequestEpsNotOkPortExpectNoPortChange :  REFERENCE TO FB_Test
-VAR_INPUT
-END_VAR
-VAR
-    fbViciEPS : FB_VICI_EPS_LOGIC;
-    aEPS : ARRAY[1..4] OF E_VICI_PORT_EPS;
-    fbEPS : FB_EPS;
-    bAllPortsLocked : BOOL;
-    iReqNewPort : INT;
-    iNumPorts : INT := 4;
-    bExternalSignal : BOOL;
-    bOverride : BOOL := FALSE;
-END_VAR
-]]></Declaration>
-      <Implementation>
-        <ST><![CDATA[TEST('TestRequestEpsNotOkPortExpectNoPortChange');
-
-fbEPS(eps:=aEPS[1].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbEPS(eps:=aEPS[2].stEPS);
-fbEPS.setBit(0, TRUE);
-
-fbEPS(eps:=aEPS[3].stEPS);
-fbEPS.setBit(0, FALSE);
-
-fbEPS(eps:=aEPS[4].stEPS);
-fbEPS.setBit(0, TRUE);
-
-// REQUEST PORT 1
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 1,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-AssertEquals_INT(Expected:= 1 ,
-    Actual:= iReqNewPort,
-    Message:= 'VICI EPS DID NOT MOVE TO ALLOWED PORT');
-
-// REQUEST PORT 3
-fbViciEPS(aPortEPS := aEPS,
-    iReqPort := 3,
-    iPrevPort := iReqNewPort,
-    bOverride := bOverride,
-    iNumPorts := iNumPorts,
-    bExternalLockSignal => bExternalSignal,
-    bAllPortsLocked => bAllPortsLocked,
-    iNewPortPos => iReqNewPort);
-
-AssertEquals_INT(Expected:= 1 ,
-    Actual:= iReqNewPort,
-    Message:= 'VICI EPS MOVED TO BLOCKED PORT');
-
-
-TEST_FINISHED();]]></ST>
       </Implementation>
     </Method>
   </POU>
