@@ -1,18 +1,32 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <POU Name="FB_SensirionDriver" Id="{488a4133-fd90-4650-a462-ed858576b004}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_SensirionDriver
+    <Declaration><![CDATA[(* FB_SensirionDriver - drive one Sensirion SHDLC flow meter over a serial com buffer pair *)
+(* Purpose:    Run the SHDLC command sequences that configure a Sensirion meter (calibration  *)
+(*             mode, scale, unit, measurement type, offset, linear mode, device reset) and the *)
+(*             continuous measurement / periodic flow readback.                                *)
+(* Usage:      Hold i_xExecute TRUE to run one command; the sequence starts on its rising edge *)
+(*             and runs to completion.  Consume q_xDone/q_xError/q_xTimeout/q_stStatus, then   *)
+(*             call Reset() (or pulse i_xAcknowledge) before the next command.                 *)
+(* Objectives: Dropping i_xExecute while a command is still running aborts it - the serial     *)
+(*             transaction in flight is released and the block returns to idle.  The result of *)
+(*             a command is latched and stays set until it is acknowledged, so a completion or *)
+(*             a fault is never lost by dropping the execute flag.                            *)
+(* History:    2026-12-01 - abort to idle on the falling edge of i_xExecute and latch the      *)
+(*             done/error/timeout result until acknowledged (audit finding #929).              *)
+FUNCTION_BLOCK FB_SensirionDriver
 
 VAR_INPUT
-    i_xExecute				: BOOL := FALSE;		(* rising edge execute *)
+    i_xExecute				: BOOL := FALSE;		(* rising edge starts a command, falling edge aborts it *)
+    i_xAcknowledge			: BOOL;					(* clear the latched done/error/warning/timeout result, honoured only while idle *)
     i_tTimeOut				: TIME := T#10S;  		(* Maximum wait time for reply *)
     i_stControl				: ST_SensirionFMControl;
 END_VAR
 VAR_OUTPUT
-    q_xDone					: BOOL;
-    q_xError				: BOOL;
+    q_xDone					: BOOL;					(* command completed, latched until acknowledged *)
+    q_xError				: BOOL;					(* command failed, latched until acknowledged *)
     q_xWarning				: BOOL;					(* set in the event of an unexpected reply *)
-    q_xTimeout				: BOOL;
+    q_xTimeout				: BOOL;					(* serial reply timed out, latched until acknowledged *)
     q_asResult				: ARRAY[1..60] OF STRING(255);
     q_stStatus				: ST_SensirionFMStatus;
     q_xInitComplete			: BOOL;
@@ -59,11 +73,10 @@ END_VAR
 rtExecute(CLK:= i_xExecute);
 rtReInit(CLK:= i_stControl.xReset);
 IF rtReInit.Q THEN xInitComplete := FALSE; END_IF
+(* Start a new command on the rising edge of i_xExecute.  A result that is still
+   latched from the previous command is deliberately NOT cleared here - only an
+   acknowledge clears it, so a completion or a fault is never lost. *)
 IF rtExecute.Q  THEN
-    q_xDone	:= FALSE;
-    q_xError := FALSE;
-    q_xWarning := FALSE;
-    q_xTimeout := FALSE;
     q_asResult[iResultIndex]:= '';
     fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* reset *)
     IF xInitComplete THEN
@@ -84,6 +97,20 @@ IF rtExecute.Q  THEN
     ELSE
         iStep := 9;
     END_IF
+END_IF
+
+(* Dropping i_xExecute aborts a command that is still running.  The block returns
+   to idle and releases the serial transaction in flight; the latched result is
+   left untouched, so the caller still sees how the aborted command ended. *)
+IF NOT i_xExecute AND (iStep <> 0) THEN
+    tonCommandDelay(IN := FALSE);
+    tonDelay(IN := FALSE);
+    fbSensirionTransaction( i_xExecute:= FALSE, iq_stSerialRXBuffer:= iq_stSerialRXBuffer, iq_stSerialTXBuffer:= iq_stSerialTXBuffer );  (* release the transaction *)
+    IF (iStep <> 8000) AND (iStep <> 9000) THEN  (* not a completed or failed command *)
+        q_asResult[iResultIndex] := 'Command aborted: i_xExecute dropped before completion';
+        iResultIndex := iResultIndex + 1;
+    END_IF
+    iStep := 0;
 END_IF
 
 CASE iStep OF
@@ -634,10 +661,8 @@ CASE iStep OF
             iResultIndex := iResultIndex +1;
 
         END_IF
-        IF  i_xExecute = FALSE THEN
-            q_xDone:= FALSE;
-            iStep := 0;
-        END_IF
+        (* q_xDone stays latched until the caller acknowledges it; dropping
+           i_xExecute only returns the block to idle (see the abort block above). *)
 
     9000:
         q_xTimeout := fbSensirionTransaction.q_xTimeout;
@@ -647,6 +672,15 @@ CASE iStep OF
         q_stStatus.iState := 3; // Flow invalid
         q_stStatus.rFlow := 0;
 END_CASE
+
+(* Acknowledge the latched result.  Accepted only while the block is idle, so a
+   running command cannot have its result cleared from under it. *)
+IF i_xAcknowledge AND (iStep = 0) THEN
+    q_xDone := FALSE;
+    q_xError := FALSE;
+    q_xWarning := FALSE;
+    q_xTimeout := FALSE;
+END_IF
 
 tonDelay(PT:=T#500MS);
 
@@ -671,16 +705,24 @@ IF iResultIndex >60 THEN iResultIndex:=1; END_IF]]></ST>
       </Implementation>
     </Action>
     <Method Name="Reset" Id="{92a7a0af-2f71-4cf3-9ceb-afc8e6ce0827}">
-      <Declaration><![CDATA[METHOD Reset
+      <Declaration><![CDATA[(* Reset - return the block to idle and acknowledge the latched result. *)
+METHOD Reset
 VAR_INPUT
 END_VAR
 ]]></Declaration>
       <Implementation>
-        <ST><![CDATA[// If this works....
-
-THIS^(i_xExecute := False,
+        <ST><![CDATA[(* Drop the execute flag, aborting a command that is still running, and pulse the
+   acknowledge so the latched done/error/timeout result is consumed. *)
+THIS^(i_xExecute := FALSE,
+    i_xAcknowledge := TRUE,
     iq_stSerialRXBuffer := THIS^.iq_stSerialRXBuffer,
-    iq_stSerialTXBuffer := THIS^.iq_stSerialTXBuffer,);]]></ST>
+    iq_stSerialTXBuffer := THIS^.iq_stSerialTXBuffer);
+
+(* Drop the acknowledge again, so the input never stays high between commands. *)
+THIS^(i_xExecute := FALSE,
+    i_xAcknowledge := FALSE,
+    iq_stSerialRXBuffer := THIS^.iq_stSerialRXBuffer,
+    iq_stSerialTXBuffer := THIS^.iq_stSerialTXBuffer);]]></ST>
       </Implementation>
     </Method>
   </POU>
