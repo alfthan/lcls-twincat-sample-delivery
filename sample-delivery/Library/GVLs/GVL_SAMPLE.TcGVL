@@ -1,8 +1,53 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <GVL Name="GVL_SAMPLE" Id="{b2864d8f-27b9-49d7-a36f-f3e6d25b7296}">
-    <Declaration><![CDATA[VAR_GLOBAL
-    g_xFirstPass: BOOL := TRUE;
+    <Declaration><![CDATA[(*
+    GVL_SAMPLE
+    Global variables and named constants of the sample-delivery library.
+
+    g_xFirstPass is TRUE on the first PLC scan only; startup logic that has to
+    run exactly once keys off it.
+
+    The K_* entries are compile time constants: cross-cutting limits and
+    protocol bytes that must stay identical everywhere they are used. They live
+    here because a literal repeated at each point of use drifts silently - the
+    Sensirion transaction block used to tell fbShiftByteArray that its frame
+    buffer was 256 bytes wide while the buffer actually declared 600.
+
+    HISTORY
+        2026-12-01 / Scirix Agent
+            Declared the Sensirion SHDLC framing bytes and the Sensirion frame
+            buffer caps as named constants (audit findings #1440 and #1412,
+            convention conv_a8288970c008).
+*)
+VAR_GLOBAL
+    g_xFirstPass: BOOL := TRUE; (* TRUE during the first PLC scan only *)
+END_VAR
+
+VAR_GLOBAL CONSTANT
+    (* SHDLC framing bytes, per the Sensirion SHDLC protocol: every frame is
+       delimited by K_SHDLC_DELIMITER at both ends, and any occurrence of one
+       of the four special bytes inside the frame is replaced by the escape
+       byte followed by the byte with its fifth bit inverted. *)
+    K_SHDLC_DELIMITER : BYTE := 16#7E; (* frame start / stop byte *)
+    K_SHDLC_ESCAPE : BYTE := 16#7D; (* escape byte that introduces a stuffed pair *)
+    K_SHDLC_XON : BYTE := 16#11; (* XON, must be stuffed *)
+    K_SHDLC_XOFF : BYTE := 16#13; (* XOFF, must be stuffed *)
+    K_SHDLC_ESCAPE_XOR_MASK : BYTE := 16#10; (* fifth bit inverted in a stuffed byte *)
+
+    (* Bytes a Sensirion frame buffer must hold: start delimiter + address +
+       command + length + a maximum 255-byte payload with every byte stuffed +
+       checksum + stop delimiter = 518, rounded up to the 600 bytes the
+       transaction block declares. This is the iSize handed to every
+       fbShiftByteArray call. *)
+    K_SENSIRION_MAX_FRAME_BYTES : INT := 600;
+
+    (* Capacity of the Sensirion command payload buffer handed to the
+       transaction block (SHDLC carries the payload length in a single BYTE). *)
+    K_SENSIRION_TX_DATA_BYTES : INT := 256;
+
+    (* Maximum number of reply bytes kept in ST_SensirionFMStatus.abReply. *)
+    K_SENSIRION_MAX_REPLY_BYTES : INT := 500;
 END_VAR]]></Declaration>
   </GVL>
 </TcPlcObject>

@@ -1,32 +1,60 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <POU Name="FB_SensirionTransaction" Id="{8e8df19b-a4b0-41c3-b925-62273ee34de0}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_SensirionTransaction
+    <Declaration><![CDATA[(*
+    FB_SensirionTransaction
+    Performs one SHDLC (Sensirion) serial transaction: build the command frame,
+    byte-stuff it, send it, receive the reply and de-stuff it.
+
+    USAGE
+        One instance per Sensirion flow meter. Pulse i_xExecute with the address,
+        command, payload length and payload; q_xDone / q_xError report the
+        result and q_baRxData / q_iRxLen carry the reply payload.
+
+    OBJECTIVES
+        - Size every buffer and every fbShiftByteArray call from the named
+          Sensirion limits in GVL_SAMPLE (K_SENSIRION_MAX_FRAME_BYTES,
+          K_SENSIRION_TX_DATA_BYTES), so a shift can never be told a buffer size
+          the arrays do not have.
+        - Use the named SHDLC framing bytes (K_SHDLC_DELIMITER, K_SHDLC_ESCAPE,
+          K_SHDLC_XON, K_SHDLC_XOFF, K_SHDLC_ESCAPE_XOR_MASK) instead of raw byte
+          comparisons, so framing and stuffing cannot drift apart.
+        - Bound every wait with i_tTimeOut and land in state 9000 rather than hang.
+
+    AUTHOR: sample-delivery maintainers
+    HISTORY
+        2026-12-01 / Scirix Agent
+            Dropped the local array-size constant, the hard-coded 256 handed to
+            fbShiftByteArray and the raw 16#7E/16#7D/16#11/16#13/16#10 byte
+            literals; all of them now come from GVL_SAMPLE, and the stuffed frame
+            length is checked against K_SENSIRION_MAX_FRAME_BYTES before each
+            shift (audit findings #1440 and #1412, convention conv_a8288970c008).
+*)
+FUNCTION_BLOCK FB_SensirionTransaction
 VAR CONSTANT
-    c_ArraySize : INT := 600;
-    c_DebugArraySize	:	INT:=40;
+    c_DebugArraySize	:	INT:=40;		(* number of last-tx / last-rx debug frames kept *)
 END_VAR
 VAR_INPUT
     i_xExecute				: 	BOOL;				(* Rising edge execute *)
     i_bCmd					: 	BYTE; 				(* Command parameter *)
     i_bAdr					:	BYTE;	//Address parameter
     i_bLen					:	BYTE;	//Length of transmission
-    i_abTxData				:	ARRAY[1..256] OF BYTE; //Transmission
+    i_abTxData				:	ARRAY[1..K_SENSIRION_TX_DATA_BYTES] OF BYTE; //Transmission (GVL_SAMPLE)
     i_tTimeOut				:	TIME := T#10S;  	(* Maximum wait time for reply *)
 END_VAR
 VAR_OUTPUT
     q_xDone					: BOOL;
-    q_baRxData				: ARRAY[1..c_ArraySize] OF BYTE; //Rx data from the frame, parse this in the driver
+    q_baRxData				: ARRAY[1..K_SENSIRION_MAX_FRAME_BYTES] OF BYTE; //Rx data from the frame, parse this in the driver
     q_iRxLen				: INT;
     q_xError				: BOOL;
     q_xTimeout				: BOOL;
     q_sResult				: STRING(255);
-    q_abLastTxData		: ARRAY[1..c_DebugArraySize,1..c_ArraySize] OF BYTE;			(* Last byte stream sent to serial device - for debugging *)
-    q_abLastRxData		: ARRAY[1..c_DebugArraySize,1..c_ArraySize] OF BYTE;			(* Last byte stream received from serial device - for debugging *)
+    q_abLastTxData		: ARRAY[1..c_DebugArraySize,1..K_SENSIRION_MAX_FRAME_BYTES] OF BYTE;			(* Last byte stream sent to serial device - for debugging *)
+    q_abLastRxData		: ARRAY[1..c_DebugArraySize,1..K_SENSIRION_MAX_FRAME_BYTES] OF BYTE;			(* Last byte stream received from serial device - for debugging *)
 
     q_bState	:	BYTE;
 
-    q_baRxUnit	:	ARRAY[1..c_ArraySize] OF BYTE;
+    q_baRxUnit	:	ARRAY[1..K_SENSIRION_MAX_FRAME_BYTES] OF BYTE;
 END_VAR
 VAR_IN_OUT
     iq_stSerialRXBuffer 	: ComBuffer;
@@ -41,15 +69,15 @@ VAR
     udiTxLen				: UDINT;
     udiRxLen				: UDINT;
     fbReceiveData			: ReceiveData;
-    baRxData			: ARRAY[1..c_ArraySize] OF BYTE;
-    baTxData			: ARRAY[1..c_ArraySize] OF BYTE;
+    baRxData			: ARRAY[1..K_SENSIRION_MAX_FRAME_BYTES] OF BYTE;
+    baTxData			: ARRAY[1..K_SENSIRION_MAX_FRAME_BYTES] OF BYTE;
     tonTimeout				: TON;
     iDataTx: INT := 1;
     iDataRx: INT := 1;
 
     //Device specific
     iSeek : INT :=1 ;
-    bDelimiter	:	BYTE:=16#7E;
+    bDelimiter	:	BYTE:=K_SHDLC_DELIMITER; (* SHDLC frame delimiter, from GVL_SAMPLE *)
     bRxLen	:	BYTE;
     fbShiftByteArray	:	FB_ShiftByteArray;
     iFrameWidth	:	INT;
@@ -72,8 +100,8 @@ IF rtExecute.Q THEN
     q_xError := FALSE;
     q_xTimeout := FALSE;
     q_sResult:= '';
-    //MEMSET(destAddr:=ADR(q_abLastTxData[iDataTx,1]), fillByte:=16#00, n:=c_ArraySize);
-    //MEMSET(destAddr:=ADR(q_abLastTxData[iDataRx,1]), fillByte:=16#00, n:=c_ArraySize);
+    //MEMSET(destAddr:=ADR(q_abLastTxData[iDataTx,1]), fillByte:=16#00, n:=K_SENSIRION_MAX_FRAME_BYTES);
+    //MEMSET(destAddr:=ADR(q_abLastTxData[iDataRx,1]), fillByte:=16#00, n:=K_SENSIRION_MAX_FRAME_BYTES);
 
     (* clear com buffers *)
     fbClearComBuffer(Buffer:= iq_stSerialRXBuffer);
@@ -117,18 +145,25 @@ CASE iStep OF
          0x11
          0x13 *)
          FOR iSeek:=2 TO UDINT_TO_INT(udiTxLen) DO
-             IF (baTxData[iSeek]=16#7E) OR (baTxData[iSeek]=16#7D) OR (baTxData[iSeek]=16#11) OR (baTxData[iSeek]=16#13) THEN
+             IF (baTxData[iSeek]=K_SHDLC_DELIMITER) OR (baTxData[iSeek]=K_SHDLC_ESCAPE) OR (baTxData[iSeek]=K_SHDLC_XON) OR (baTxData[iSeek]=K_SHDLC_XOFF) THEN
+                 (* Every stuffed byte lengthens the frame by one byte, and the shift
+                    writes one byte past the old frame end: refuse a frame that does not fit. *)
+                 IF (udiTxLen + 2) > INT_TO_UDINT(K_SENSIRION_MAX_FRAME_BYTES) THEN
+                     q_sResult:='Transaction failed in step 10, the stuffed frame does not fit in the Sensirion frame buffer';
+                     iStep := 9000;
+                     RETURN; //this way we catch what happened.
+                 END_IF
                  (* When a special byte is found, move the remaining message to the right by one byte *)
-                 fbShiftByteArray(ptArray:=ADR(baTxData), iSize:=256, iCurrIndex:=iSeek, iMessageLen:=(5+BYTE_TO_INT(i_bLen)+1), iShift:=1);
+                 fbShiftByteArray(ptArray:=ADR(baTxData), iSize:=K_SENSIRION_MAX_FRAME_BYTES, iCurrIndex:=iSeek, iMessageLen:=UDINT_TO_INT(udiTxLen)+1, iShift:=1);
                  IF fbShiftByteArray.q_xError THEN
                      q_sResult:='Transaction failed in step 10 while making room for the stuffing';
                      iStep := 9000;
                      RETURN; //this way we catch what happened.
                     ELSE
                         //Stuff in the byte
-                        baTxData[iSeek]:=16#7D;
+                        baTxData[iSeek]:=K_SHDLC_ESCAPE;
                         //Change the original byte, which now resides at iSeek+1, to invert the fifth bit
-                        baTxData[iSeek+1]:=baTxData[iSeek+1] XOR 16#10;
+                        baTxData[iSeek+1]:=baTxData[iSeek+1] XOR K_SHDLC_ESCAPE_XOR_MASK;
                         //Update the framewidth to be +1
                         udiTxLen := udiTxLen + 1;
                  END_IF
@@ -143,7 +178,7 @@ CASE iStep OF
 
         fbSendData(TXbuffer:= iq_stSerialTXBuffer,pSendData:=ADR(baTxData), Length:=udiTxLen);
         //For debugging:
-        MEMCPY(destAddr:=ADR(q_abLastTxData[iDataTx,1]), srcAddr:=ADR(baTxData), n:=INT_TO_UDINT(c_ArraySize));
+        MEMCPY(destAddr:=ADR(q_abLastTxData[iDataTx,1]), srcAddr:=ADR(baTxData), n:=INT_TO_UDINT(K_SENSIRION_MAX_FRAME_BYTES));
         IF iDataTx = c_DebugArraySize THEN iDataTx := 1; ELSE iDataTx := iDataTx +1; END_IF
 
         if i_bCmd = bCatch THEN xCatch := TRUE; END_IF
@@ -188,15 +223,15 @@ CASE iStep OF
             IF udiRxLen > 0 THEN
                 //Remove the stuffing
                 FOR iSeek:=1 TO UDINT_TO_INT(udiRxLen) DO
-                    IF baRxData[iSeek]=16#7D THEN
-                        fbShiftByteArray(ptArray:=ADR(baRxData), iSize:=256, iCurrIndex:=iSeek, iMessageLen:=UDINT_TO_INT(udiRxLen), iShift:=-1);
+                    IF baRxData[iSeek]=K_SHDLC_ESCAPE THEN
+                        fbShiftByteArray(ptArray:=ADR(baRxData), iSize:=K_SENSIRION_MAX_FRAME_BYTES, iCurrIndex:=iSeek, iMessageLen:=UDINT_TO_INT(udiRxLen), iShift:=-1);
                         IF fbShiftByteArray.q_xError THEN
                             q_sResult:='Transaction failed in step 30, while removing the stuffing Hans dropped some on the floor, oh Hans!';
                             iStep:=9000;
                             RETURN; // this way we catch the problem
                             ELSE
                                 //iSeek now points to the escaped byte, once again invert the fifth bit to recover
-                                baRxData[iSeek]:=baRxData[iSeek] XOR 16#10;
+                                baRxData[iSeek]:=baRxData[iSeek] XOR K_SHDLC_ESCAPE_XOR_MASK;
                                 //Reduce the message length by one byte
                                 udiRxLen := udiRxLen - 1;
                         END_IF
@@ -218,7 +253,7 @@ CASE iStep OF
                     q_sResult := 'Success';
                     iStep:=100;
                     //For debugging
-                    //MEMCPY(destAddr:=ADR(q_abLastRxData[iDataRx,1]), srcAddr:=ADR(baRxData), n:=c_ArraySize);
+                    //MEMCPY(destAddr:=ADR(q_abLastRxData[iDataRx,1]), srcAddr:=ADR(baRxData), n:=K_SENSIRION_MAX_FRAME_BYTES);
                     //IF iDataRx = c_DebugArraySize THEN iDataRx := 1; ELSE iDataRx := iDataRx +1; END_IF
                 ELSE
                     q_sResult := 'Memcpy step failed, expected some bytes but was NOT able to export them via memcpy, investigate transaction fb';

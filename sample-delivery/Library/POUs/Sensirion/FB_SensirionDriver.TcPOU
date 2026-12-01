@@ -34,9 +34,9 @@ VAR
     //Device Specific Working Variables
     tonDelay : TON;
     bLen	:	BYTE;
-    abTxData	:	ARRAY[1..256] OF BYTE;
+    abTxData	:	ARRAY[1..K_SENSIRION_TX_DATA_BYTES] OF BYTE;	(* command payload; capacity declared in GVL_SAMPLE *)
     xInitComplete	:	BOOL;
-    abRxData	:	ARRAY[1..256] OF BYTE;
+    abRxData	:	ARRAY[1..K_SENSIRION_MAX_REPLY_BYTES] OF BYTE;	(* reply buffer; cap declared in GVL_SAMPLE *)
 
     iScale	:	INT;
     iUnit	:	INT;
