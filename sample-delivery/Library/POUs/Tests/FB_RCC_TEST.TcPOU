@@ -36,6 +36,18 @@ VAR
     bInitTest_02 : BOOL := TRUE;
     xSystemOverrideMode_RCC_02: BOOL := FALSE;
 
+    fbRCC3 : FB_RCC;
+    stRCC3_CTL : ST_RCC;
+    stRCC3_VRC_01 : ST_VRC;
+    stRCC3_VRC_02 : ST_VRC;
+    stRCC3_VRC_03 : ST_VRC;
+    stRCC3_VRC_04 : ST_VRC;
+    stRCC3_GCP_01 : ST_VG;
+    bInitTest_03 : BOOL := TRUE;
+
+    // VARS FOR TestStartCycleRequiresRisingEdge
+    iScanCount_03 : INT := 0;
+
     // VARS FOR TestSingleCyleExpectToTransitionThoughOneCycle
     bSeenStateZero : BOOL := FALSE;
     bSeenStateOne : BOOL := FALSE;
@@ -52,7 +64,8 @@ END_VAR
     <Implementation>
       <ST><![CDATA[TestSingleCyleExpectToTransitionThoughOneCycle();
 TestErrorExpectToTransitionToErroState();
-TestStopCycleExpectToReturnToIdleState();]]></ST>
+TestStopCycleExpectToReturnToIdleState();
+TestStartCycleRequiresRisingEdge();]]></ST>
     </Implementation>
     <Method Name="TestErrorExpectToTransitionToErroState" Id="{be7cda11-b5de-4ecd-bb07-02ca724d97e3}">
       <Declaration><![CDATA[METHOD TestErrorExpectToTransitionToErroState : REFERENCE TO FB_Test
@@ -243,6 +256,62 @@ IF tTimer1_02.Q THEN
     bInitTest_02 := TRUE;
 END_IF
 ]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestStartCycleRequiresRisingEdge" Id="{3af19129-5c5b-4b19-a279-fe9f95cffffb}">
+      <Declaration><![CDATA[METHOD TestStartCycleRequiresRisingEdge : REFERENCE TO FB_Test
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestStartCycleRequiresRisingEdge');
+
+IF bInitTest_03 THEN
+    stRCC3_CTL.eCurrentState := E_RCC_STATES.IDLE;
+    stRCC3_CTL.bStartCycle := TRUE; // REQUEST ONE CYCLE AND LEAVE THE REQUEST SET
+    bInitTest_03 := FALSE;
+    iScanCount_03 := 0;
+    AssertEquals_INT(Expected:= E_RCC_STATES.IDLE,
+        Actual:= stRCC3_CTL.eCurrentState,
+        Message:= 'DID NOT START IN IDLE STATE');
+END_IF
+
+fbRCC3(stRCC_GCP_01:= stRCC3_GCP_01,
+    stRCC_VRC_01:= stRCC3_VRC_01,
+    stRCC_VRC_02:= stRCC3_VRC_02,
+    stRCC_VRC_03:= stRCC3_VRC_03,
+    stRCC_VRC_04:= stRCC3_VRC_04,
+    stRCC_CTL := stRCC3_CTL
+);
+
+iScanCount_03 := iScanCount_03 + 1;
+
+IF iScanCount_03 = 1 THEN
+    // THE RISING EDGE STARTS ONE CYCLE AND THE REQUEST IS CONSUMED
+    AssertEquals_BOOL(Expected:= FALSE,
+        Actual:= stRCC3_CTL.bStartCycle,
+        Message:= 'START CYCLE REQUEST WAS NOT CONSUMED');
+    AssertEquals_INT(Expected:= E_RCC_STATES.INIT,
+        Actual:= stRCC3_CTL.eCurrentState,
+        Message:= 'CYCLE DID NOT START ON THE RISING EDGE');
+END_IF
+
+IF iScanCount_03 = 2 THEN
+    // BACK IN IDLE WITHOUT A FRESH REQUEST: THE SEQUENCE MUST NOT RESTART
+    stRCC3_CTL.eCurrentState := E_RCC_STATES.IDLE;
+    fbRCC3(stRCC_GCP_01:= stRCC3_GCP_01,
+        stRCC_VRC_01:= stRCC3_VRC_01,
+        stRCC_VRC_02:= stRCC3_VRC_02,
+        stRCC_VRC_03:= stRCC3_VRC_03,
+        stRCC_VRC_04:= stRCC3_VRC_04,
+        stRCC_CTL := stRCC3_CTL
+    );
+    AssertEquals_INT(Expected:= E_RCC_STATES.IDLE,
+        Actual:= stRCC3_CTL.eCurrentState,
+        Message:= 'CYCLE RESTARTED WITHOUT A NEW RISING EDGE');
+    TEST_FINISHED();
+    bInitTest_03 := TRUE;
+END_IF]]></ST>
       </Implementation>
     </Method>
   </POU>

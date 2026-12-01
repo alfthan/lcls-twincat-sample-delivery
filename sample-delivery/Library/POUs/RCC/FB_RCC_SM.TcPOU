@@ -36,6 +36,7 @@ END_VAR
 VAR
     RCC_GCP_ILK_CONV : REAL;
     tTimer1 : TON;
+    rtStartCycle : R_TRIG; // Rising edge detector for the bStartCycle command
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -61,6 +62,15 @@ RCC_VRC_04_OPEN_OK := ( stRCC_VRC_02.i_xClsLS AND NOT stRCC_VRC_02.q_xOPN_DO ) A
                                       ( stRCC_VRC_03.i_xClsLS AND NOT stRCC_VRC_03.q_xOPN_DO ) ;
 
 
+(* bStartCycle is a rising edge command: a cycle starts only on a fresh
+   FALSE -> TRUE transition of bStartCycle. The request is consumed when the
+   edge is seen, so a command left TRUE by a caller cannot restart the sequence
+   when it returns to IDLE, and the caller sees the request reset. *)
+rtStartCycle(CLK := bStartCycle);
+IF rtStartCycle.Q THEN
+    bStartCycle := FALSE; // CONSUME THE COMMAND
+END_IF
+
 IF bStop THEN
     eCurrentState:= E_RCC_STATES.INIT;
     bStartCycle := FALSE;
@@ -83,7 +93,7 @@ END_IF
     E_RCC_STATES.IDLE: // -1
         sLogMessage := 'IDLE';
         bRunning := FALSE;
-        IF bStartCycle THEN
+        IF rtStartCycle.Q THEN // START ONLY ON A FRESH RISING EDGE OF bStartCycle
             tTimer1(IN:=FALSE); // RESTART TIMER
             eCurrentState := E_RCC_STATES.INIT;
             bRunning := TRUE;
