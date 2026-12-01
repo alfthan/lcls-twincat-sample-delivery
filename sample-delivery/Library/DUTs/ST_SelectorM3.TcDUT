@@ -1,60 +1,103 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
   <DUT Name="ST_SelectorM3" Id="{fa3c6e97-4043-47eb-be01-712b94ca71b0}">
-    <Declaration><![CDATA[TYPE ST_SelectorM3 :
+    <Declaration><![CDATA[(*
+    Purpose: interface structure for one M3 sample-delivery selector
+    station. It bundles the commands and readbacks of the two synchronized
+    Vici selector valves, the two Sensirion flow readbacks and the
+    sample-name strings, and is the single place those signals are
+    published to EPICS.
+
+    Usage: instantiated once per selector station as the private stSelector
+    of FB_SelectorM3 (declared under a blank pytmc prefix, so its members
+    appear directly under the FB instance PV prefix) and passed by reference
+    to FB_SelectorSync through that block's VAR_IN_OUT iq_stSelector.
+    FB_SelectorM3 copies iVici1ReqPos/iVici2ReqPos into astViciVlvCtrl,
+    hands astViciVlvCtrl and astViciVlvStatus to the two FB_ViciDriver
+    instances, mirrors the synced position into iSyncResPos, and copies the
+    Sensirion flow rates into rLowFlow/rHighFlow. FB_SelectorSync owns the
+    lock/sync state and is the only writer of xResLocked, xResSyncd and
+    iSyncReqPos. Deployment programs (plc-scirix sds-m101/sds-m102,
+    lcls-plc-xcs-sample-delivery GVL_SDS) instantiate FB_SelectorM3, not
+    this structure.
+
+    Objectives:
+    - Give one selector station a single named interface whose members the
+      pytmc pragmas below publish to EPICS consistently.
+    - Keep every port index in the PLC's mirrored numbering and say so, so
+      no consumer has to reverse-engineer the Vici CP/GO reversal.
+    - State the meaning and the units of every member at the member.
+
+    Numbering and units: a Vici valve reports its physical port number in
+    the CP reply, while iCurrPos, iReqPos, iSyncReqPos, iSyncResPos and
+    iViciNReqPos all hold the mirrored index (iPortCount + 1) - reported
+    port, as FB_ViciDriver computes it. PLC position 1 is therefore the
+    highest-numbered physical port, and a 12-port valve runs 1..12.
+    FB_SelectorM3 clamps the operator requests to 1..12 and FB_ViciDriver
+    clamps to 1..iPortCount (iPortCount defaults to 12). Positions are
+    dimensionless port indices; the only members with a physical unit are
+    rLowFlow and rHighFlow, in uL/min (microlitres per minute).
+
+    History:
+    2025-05-29 Josue Zamudio - added with the project restructure (9b2fb2c);
+    only section banners and a few member comments, no file header.
+    2026-12-01 - header and per-member meaning/units comments added; no
+    member, type or pragma changed (convention audit, task #762).
+*)
+TYPE ST_SelectorM3 :
 STRUCT
     (* Selector EPICS controls *)
     {attribute 'pytmc' := '
         pv: ValvesLockRequest
         io: io
      '}
-    xResLock	:	BOOL; // request to lock the valves
+    xResLock	:	BOOL; // Lock request (PV ValvesLockRequest): a rising edge sets xResLocked. FB_SelectorSync clears this request every scan.
     {attribute 'pytmc' := '
         pv: ValvesUnlockRequest
         io: io
      '}
-    xResUnlock	:	BOOL; // request to unlock the valves
+    xResUnlock	:	BOOL; // Unlock request (PV ValvesUnlockRequest): a rising edge clears xResLocked. FB_SelectorSync clears this request every scan.
     {attribute 'pytmc' := '
         pv: ValveSyncReqPos
         io: io
      '}
-    iSyncReqPos	:	INT;  // requested position when synced
+    iSyncReqPos	:	INT;  // Port index the paired valves are synchronized to, mirrored numbering 1..12 (dimensionless, no unit). Written by FB_SelectorSync when either valve request changes while locked and synced; published as ValveSyncReqPos.
     {attribute 'pytmc' := '
         pv: Valve:01:ReqPos
         io: io
      '}
-    iVici1ReqPos : INT;   // requested position for Vici 1
+    iVici1ReqPos : INT;   // Requested port index for Vici valve 1, mirrored numbering 1..12 (dimensionless). FB_SelectorM3 clamps it to 1..12 and passes it to astViciVlvCtrl[1].iReqPos.
     {attribute 'pytmc' := '
         pv: Valve:02:ReqPos
         io: io
      '}
-    iVici2ReqPos : INT;   // requested position for Vici 2
+    iVici2ReqPos : INT;   // Requested port index for Vici valve 2, mirrored numbering 1..12 (dimensionless). FB_SelectorM3 clamps it to 1..12 and passes it to astViciVlvCtrl[2].iReqPos.
 
     //Hardware control
-    astViciVlvCtrl	: ARRAY[1..2] OF	ST_ViciControl;
+    astViciVlvCtrl	: ARRAY[1..2] OF	ST_ViciControl; // Per-valve command data handed to FB_ViciDriver: [1] = Vici valve 1, [2] = Vici valve 2. FB_SelectorM3 writes iReqPos from iViciNReqPos and iAddress from the valve index; iReqPos is a mirrored port index 1..iPortCount (1..12 on the installed valves). Member layout in ST_ViciControl.
 
     (* Selector EPICS Readbacks *)
     {attribute 'pytmc' := '
         pv: ValvesLocked
         io: i
      '}
-    xResLocked	:	BOOL; // valve movement is locked
+    xResLocked	:	BOOL; // Valve movement is locked (PV ValvesLocked): both valves follow whichever port request changes. Latched in by a lock request or the first scan, cleared by an unlock request or when the valves lose sync.
     {attribute 'pytmc' := '
         pv: ValvesSynced
         io: i
      '}
-    xResSyncd	:	BOOL; // valves are on the same position
+    xResSyncd	:	BOOL; // Valves are on the same position (PV ValvesSynced): both valves report the same valid port index. Loss is delayed by 10 s (TOF in FB_SelectorSync) so that both single-valve polls can complete.
     {attribute 'pytmc' := '
         pv: ValveSyncCurrentPos
         io: i
      '}
-    iSyncResPos : INT;
+    iSyncResPos : INT; // Port index both valves last agreed on, mirrored numbering 1..12 (dimensionless, no unit); published as ValveSyncCurrentPos. FB_SelectorM3 copies astViciVlvStatus[1].iCurrPos into it while xResSyncd, so the readback holds the last agreed position between polls.
 
     //Hardware readbacks
     {attribute 'pytmc' := '
         pv: Valve
      '}
-    astViciVlvStatus	:	ARRAY[1..2] OF	ST_ViciStatus;
+    astViciVlvStatus	:	ARRAY[1..2] OF	ST_ViciStatus; // Per-valve status written by FB_ViciDriver: [1] = Vici valve 1, [2] = Vici valve 2. iCurrPos/iReqPos are mirrored port indices 1..12 (dimensionless), xPosValid is FALSE when the CP reply could not be parsed, sViciReq/sViciReply hold the raw serial strings. Member layout in ST_ViciStatus.
 
 
     // M3 flow rates
@@ -62,19 +105,19 @@ STRUCT
         pv: SampleFlow
         io: i
      '}
-    rLowFlow	:	REAL; //Sensirion Sample Flowrate
+    rLowFlow	:	REAL; // Sample-line flow readback (PV SampleFlow) from the Sensirion flow meter at address 1, units uL/min (microlitres per minute). FB_SensirionDriver saturates it to +-5 uL/min in precision mode (calibration 0) and +-20 uL/min in extended mode (calibration 1).
     {attribute 'pytmc' := '
         pv: LiquidSheathFlow
         io: i
      '}
-    rHighFlow	:	REAL; //Sensirion Sheath liquid flowrate
+    rHighFlow	:	REAL; // Sheath-liquid flow readback (PV LiquidSheathFlow) from the Sensirion flow meter at address 2, units uL/min (microlitres per minute). Same saturation as rLowFlow.
 
-    // Sample Names
+    (* Sample Names *)
     {attribute 'pytmc' := '
         pv: SampleNames
         io: io
     '}
-    stSampleNames	:	ST_Strings;
+    stSampleNames	:	ST_Strings; // Twelve sample-name strings published as SampleNames:01..12. Stored for the operator and exported to EPICS only; no POU in this library reads them.
 
 END_STRUCT
 END_TYPE
