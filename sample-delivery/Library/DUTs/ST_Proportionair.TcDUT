@@ -9,22 +9,22 @@ STRUCT
         pv: Enable
         io: io
      '}
-xEnable	:	BOOL;
+xEnable	:	BOOL;	//TRUE = operator enables this pressure regulator; the PLC clears it to FALSE on the first scan so a restart never resumes pressure control on its own
 {attribute 'pytmc' := '
         pv: Setpoint
         io: io
      '}
-iSetpoint	:	INT;
+iSetpoint	:	INT;	//Requested pressure setpoint, 0..1000 counts of 10 mbar (1000 counts = 10 bar); clamped to iLoLimit..iHiLimit every scan
 {attribute 'pytmc' := '
         pv: HighLimit
         io: io
      '}
-iHiLimit	:	INT;
+iHiLimit	:	INT;	//Upper edge of the clamped setpoint window, 0..1000 counts of 10 mbar (1000 counts = 10 bar); seeded per channel by PRG_FieldInit
 {attribute 'pytmc' := '
         pv: LowLimit
         io: io
      '}
-iLoLimit	:	INT;
+iLoLimit	:	INT;	//Lower edge of the clamped setpoint window, 0..1000 counts of 10 mbar (1000 counts = 10 bar); seeded per channel by PRG_FieldInit
 
 (* Readback *)
 xStable	: BOOL;//TTL signal from the proportionair controller that the pressure is stable
@@ -32,13 +32,13 @@ xStable	: BOOL;//TTL signal from the proportionair controller that the pressure 
         pv: Pressure
         io: i
      '}
-iPressure : INT;
+iPressure : INT;	//Measured pressure, 0..1000 counts of 10 mbar (1000 counts = 10 bar); scaled from i_iPressRB every scan
 
 
 {attribute 'TcDisplayScale' := '0-10'}
-i_iPressRB AT %I* : INT;
+i_iPressRB AT %I* : INT;	//Raw analogue pressure input, 0..32767 terminal counts over the 0..10 V span (0..10 V = 0..10 bar)
 {attribute 'TcDisplayScale' := '0-10'}
-q_iPressCt AT %Q* : INT;
+q_iPressCt AT %Q* : INT;	//Analogue pressure command to the regulator, 0..32767 terminal counts over the 0..10 V span, driven from iSetpoint/1000
 
 END_STRUCT
 END_TYPE
