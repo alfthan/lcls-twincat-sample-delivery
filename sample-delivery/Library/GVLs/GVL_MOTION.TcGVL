@@ -1,0 +1,39 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4024.12">
+  <GVL Name="GVL_MOTION" Id="{ef36cce7-399f-4c00-bda8-ad2587d9c0c2}">
+    <Declaration><![CDATA[(*
+    GVL_MOTION - named constants of the motion blocks in the sample-delivery library.
+
+    PURPOSE
+        Declares array-size caps and instance counts once, so a motion block never
+        carries its own private copy of the same number. MC_SmoothMover owns a ring
+        of MC_MoveAbsolute instances so that a new move can be commanded while the
+        previous one is still being aborted. The depth of that ring used to be the
+        bare literal 2 in three independent places (the array bound, the wrap-around
+        test and the FOR loop), so changing one of them silently desynchronised the
+        other two and the block either skipped an instance or indexed out of range.
+
+    SCOPE
+        K_MOTION_SMOOTH_MOVER_BUFFER_SIZE is the number of MC_MoveAbsolute instances
+        inside one MC_SmoothMover. It must be at least 2: the block drops the execute
+        of the active instance, steps to the next one and commands the move there, so
+        with a depth of 1 the new position would be written to the instance that is
+        still executing and the retry would be lost. Every array bound, wrap test and
+        loop in MC_SmoothMover is derived from this value, so changing it here is all
+        that is required.
+
+    UNITS
+        Dimensionless count of function block instances.
+
+    HISTORY
+        2026-12-01 / Scirix Agent
+            Created. The MC_SmoothMover retry-buffer depth is declared here once and
+            reused in all three places (audit finding #909, ConventionViolation:
+            never hard-code magic numbers, declare named constants in a GVL).
+*)
+VAR_GLOBAL CONSTANT
+    (* Number of MC_MoveAbsolute instances in one MC_SmoothMover. Must be >= 2. *)
+    K_MOTION_SMOOTH_MOVER_BUFFER_SIZE : INT := 2;
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>

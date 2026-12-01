@@ -17,7 +17,8 @@ VAR_OUTPUT
     Error	:	BOOL;
 END_VAR
 VAR
-    mcMoveAbsolute : ARRAY[1..2] OF MC_MoveAbsolute;
+    // Ring of moves; the depth is K_MOTION_SMOOTH_MOVER_BUFFER_SIZE (GVL_MOTION).
+    mcMoveAbsolute : ARRAY[1..K_MOTION_SMOOTH_MOVER_BUFFER_SIZE] OF MC_MoveAbsolute;
     iI: INT;
     imcBlockIndex: INT;
     ReqAbsPosPrevious	: LREAL;
@@ -31,6 +32,18 @@ A. Wallace
 
 Enable means the block will always aquire new positions as they are updated. Execute
 can be used to retry a move.
+
+The block holds a ring of K_MOTION_SMOOTH_MOVER_BUFFER_SIZE MC_MoveAbsolute
+instances (GVL_MOTION) so that a new move can be commanded while the previous one
+is still being aborted. Every array bound, wrap-around test and loop below is
+derived from that one constant, so the buffer depth is changed there and nowhere
+else.
+
+History:
+2017-08-30 / A. Wallace - created.
+2026-12-01 / Scirix Agent - the retry-buffer depth is declared once as
+                           K_MOTION_SMOOTH_MOVER_BUFFER_SIZE instead of the bare
+                           literal 2 (audit finding #909).
 *)
 
 
@@ -39,7 +52,7 @@ rtExecute(CLK:=Execute);
 IF ( (ReqAbsPos <> ReqAbsPosPrevious AND Enable) OR rtExecute.Q) THEN
             mcMoveAbsolute[imcBlockIndex].Execute := FALSE;
             imcBlockIndex := imcBlockIndex + 1;
-            IF imcBlockIndex >2 THEN imcBlockIndex := 1; END_IF
+            IF imcBlockIndex > K_MOTION_SMOOTH_MOVER_BUFFER_SIZE THEN imcBlockIndex := 1; END_IF
             mcMoveAbsolute[imcBlockIndex].Position := ReqAbsPos;
             mcMoveAbsolute[imcBlockIndex].Execute := TRUE;
             ReqAbsPosPrevious := ReqAbsPos;
@@ -50,13 +63,19 @@ IF ( (ReqAbsPos <> ReqAbsPosPrevious AND Enable) OR rtExecute.Q) THEN
             mcMoveAbsolute[imcBlockIndex].Execute := FALSE;
         END_IF
 
-FOR iI := 1 TO 2 DO
+FOR iI := 1 TO K_MOTION_SMOOTH_MOVER_BUFFER_SIZE DO
     mcMoveAbsolute[iI](Axis := Axis, Velocity:=Velocity, BufferMode:=MC_Aborting);
 END_FOR
 
-Error := mcMoveAbsolute[1].Error OR mcMoveAbsolute[2].Error;
-Done S= mcMoveAbsolute[1].Done OR mcMoveAbsolute[2].Done;
-Busy := mcMoveAbsolute[1].Busy OR mcMoveAbsolute[2].Busy;
+(* Aggregate the per-instance state over the whole ring, so the instance count is
+   not repeated here either. *)
+Error := FALSE;
+Busy := FALSE;
+FOR iI := 1 TO K_MOTION_SMOOTH_MOVER_BUFFER_SIZE DO
+    Error := Error OR mcMoveAbsolute[iI].Error;
+    Busy := Busy OR mcMoveAbsolute[iI].Busy;
+    Done S= mcMoveAbsolute[iI].Done;
+END_FOR
 Done R= Busy OR Error;]]></ST>
     </Implementation>
   </POU>
